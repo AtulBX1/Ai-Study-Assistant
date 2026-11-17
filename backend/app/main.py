@@ -8,9 +8,11 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
 from app.core.cache import create_cache
 from app.core.config import get_settings
+from app.core.database import engine
 from app.logging_config import configure_logging
 from app.middleware import RateLimitMiddleware, RequestIdMiddleware
 from app.routers import (
@@ -142,4 +144,35 @@ async def health() -> dict:
                 for name in names
             },
         },
+    }
+
+
+@app.get("/health/ready", tags=["health"])
+async def readiness() -> dict:
+    """Report database, local model warm-up, and AI provider availability."""
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        database = {"status": "ready"}
+    except Exception:
+        database = {"status": "down"}
+    from app.services.embeddings import get_embedding_service
+    from app.services.reranker import get_cross_encoder_reranker
+    from app.services.transformer_inference import _load_qa
+
+    local_models = {
+        "embedding": get_embedding_service()._model is not None,
+        "reranker": get_cross_encoder_reranker()._model is not None,
+        "qa": _load_qa.cache_info().currsize > 0,
+    }
+    ai = ai_status(settings)
+    feature_states = [item.get("state") for item in ai.get("features", {}).values()]
+    ai_ready = any(state == "ok" for state in feature_states)
+    ready = database["status"] == "ready" and any(local_models.values()) and ai_ready
+    return {
+        "status": "ready" if ready else "degraded",
+        "database": database,
+        "models": local_models,
+        "ai": ai,
+        "ai_available": ai_ready,
     }

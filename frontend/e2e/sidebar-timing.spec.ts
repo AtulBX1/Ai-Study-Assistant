@@ -1,8 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 const user = { id: 8, email: "student@example.test", full_name: "Student", role: "student", public_handle: "learner-1234", show_on_leaderboards: true };
 const session = { access_token: "mock-access-token", refresh_token: "mock-refresh-token", token_type: "bearer", user };
-const routes = ["/library", "/chat", "/quizzes", "/flashcards", "/syllabus", "/study-tools", "/test-library", "/progress", "/lab", "/benchmarks", "/settings"];
+const routes = ["/library", "/chat", "/quizzes", "/flashcards", "/syllabus", "/summary", "/settings"];
 
 test("measures first and second sidebar visit latency in the production build", async ({ page }) => {
   await page.route("http://localhost:8000/**", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));

@@ -19,12 +19,24 @@ from sqlalchemy.orm import Session  # noqa: E402
 
 from alembic import command  # noqa: E402
 from app.core.config import Settings, get_settings  # noqa: E402
+from app.core.security import hash_password  # noqa: E402
 
 Settings.model_config["env_file"] = None
 get_settings.cache_clear()
 
 from app.core.database import SessionLocal  # noqa: E402
-from app.models import PublicTest, PublicTestAttempt, Question, Quiz, User  # noqa: E402
+from app.models import (  # noqa: E402
+    Chunk,
+    Document,
+    DocumentPage,
+    PublicTest,
+    PublicTestAttempt,
+    Question,
+    Quiz,
+    Syllabus,
+    SyllabusTopic,
+    User,
+)
 from app.models.entities import utc_now  # noqa: E402
 from app.services.public_tests import (  # noqa: E402
     attempt_rank_percentile,
@@ -85,7 +97,7 @@ def _demo_user(db: Session, handle: str) -> User:
         user = User(
             email=f"{handle}@demo.invalid",
             full_name="Demo learner",
-            password_hash="demo-not-for-login",
+            password_hash=hash_password("DemoStudy2026!"),
             role="student",
             public_handle=handle,
             show_on_leaderboards=True,
@@ -95,6 +107,8 @@ def _demo_user(db: Session, handle: str) -> User:
         db.flush()
     else:
         user.is_demo = True
+        if handle == "demo-me":
+            user.password_hash = hash_password("DemoStudy2026!")
     return user
 
 
@@ -197,6 +211,86 @@ def _create_attempts(db: Session, test: PublicTest, users: list[User]) -> None:
         )
 
 
+def _seed_study_materials(db: Session, user: User) -> None:
+    materials = [
+        (
+            "Demo: Retrieval and Search",
+            "Retrieval finds relevant passages from a collection. Ranking orders "
+            "passages by relevance. A hybrid search combines keyword matching "
+            "with semantic embeddings.",
+        ),
+        (
+            "Demo: Language Models",
+            "A language model predicts tokens from context. Attention lets each "
+            "token use information from other tokens. Grounded answers cite "
+            "source passages to make claims verifiable.",
+        ),
+    ]
+    for title, content in materials:
+        document = db.scalar(
+            select(Document).where(
+                Document.owner_id == user.id, Document.title == title
+            )
+        )
+        if document is None:
+            document = Document(
+                owner_id=user.id,
+                title=title,
+                status="ready",
+                progress=100,
+                page_count=1,
+                language="en",
+                is_private=True,
+            )
+            db.add(document)
+            db.flush()
+            db.add(
+                DocumentPage(
+                    document_id=document.id,
+                    page_number=1,
+                    text=content,
+                    cleaned_text=content,
+                    headings=[],
+                    tables=[],
+                    ocr_status="not_needed",
+                )
+            )
+            db.add(
+                Chunk(
+                    doc_id=document.id,
+                    page=1,
+                    page_start=1,
+                    page_end=1,
+                    section=title,
+                    text=content,
+                    token_count=len(content.split()),
+                    chunk_index=0,
+                )
+            )
+    syllabus = db.scalar(
+        select(Syllabus).where(
+            Syllabus.owner_id == user.id,
+            Syllabus.title == "Demo: AI Study Foundations",
+        )
+    )
+    if syllabus is None:
+        syllabus = Syllabus(owner_id=user.id, title="Demo: AI Study Foundations")
+        db.add(syllabus)
+        db.flush()
+        for order, title in enumerate(
+            ("Information retrieval", "Language models", "Grounded study")
+        ):
+            db.add(
+                SyllabusTopic(
+                    syllabus_id=syllabus.id,
+                    title=title,
+                    order=order,
+                    keywords=[title.casefold()],
+                    sub_topics=[],
+                )
+            )
+
+
 def main() -> None:
     """Apply migrations, seed three sample tests, and print a local demo summary."""
     settings = get_settings()
@@ -214,6 +308,7 @@ def main() -> None:
             _demo_user(db, f"demo-learner-{index:02d}") for index in range(1, 10)
         ]
         me = _demo_user(db, "demo-me")
+        _seed_study_materials(db, me)
         tests = [_create_or_get_test(db, author, item) for item in _sample_test_specs()]
         _create_attempts(db, tests[0], demo_users + [me])
         db.commit()

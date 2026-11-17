@@ -3,12 +3,9 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  Activity,
-  BookOpen,
   BrainCircuit,
-  ChartNoAxesCombined,
+  BookOpen,
   ClipboardList,
-  FlaskConical,
   FileText,
   Layers3,
   Library,
@@ -16,9 +13,8 @@ import {
   Menu,
   MessageSquareText,
   Settings,
-  Sparkles,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { logoutUser } from "@/lib/auth";
 import { useAuth } from "@/providers/auth-provider";
@@ -33,26 +29,18 @@ const navigation = [
   { label: "Quizzes", href: "/quizzes", icon: ClipboardList },
   { label: "Flashcards", href: "/flashcards", icon: Layers3 },
   { label: "Syllabus", href: "/syllabus", icon: BookOpen },
-  { label: "Study Tools", href: "/study-tools", icon: Sparkles },
   { label: "Summary", href: "/summary", icon: FileText },
-  { label: "Test Library", href: "/test-library", icon: BookOpen },
-  { label: "My Progress", href: "/progress", icon: ChartNoAxesCombined },
-  { label: "Lab", href: "/lab", icon: FlaskConical },
-  { label: "Benchmarks", href: "/benchmarks", icon: Activity },
   { label: "Settings", href: "/settings", icon: Settings },
 ];
 
 export function NavigationLinks({
-  isAdmin,
   onNavigate,
 }: {
   isAdmin: boolean;
   onNavigate: () => void;
 }) {
   const pathname = usePathname();
-  const items = isAdmin
-    ? [...navigation, { label: "Admin", href: "/admin", icon: BrainCircuit }]
-    : navigation;
+  const items = navigation;
   return (
     <nav aria-label="Main navigation" className="space-y-1">
       {items.map(({ label, href, icon: Icon }) => {
@@ -106,6 +94,24 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const router = useRouter();
   const isAdmin = user?.role === "admin";
+  const [readiness, setReadiness] = useState<string | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    const refresh = async () => {
+      try {
+        const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/health/ready`);
+        if (!response.ok) throw new Error("unavailable");
+        const status = (await response.json()) as { status?: string; database?: { status?: string }; ai_available?: boolean; models?: Record<string, boolean> };
+        const issue = status.database?.status === "down" ? "database unavailable" : status.ai_available === false ? "no AI provider is configured; local-only answers remain available when local models finish loading" : status.models && !Object.values(status.models).some(Boolean) ? "local models are still loading" : "a service is degraded";
+        if (mounted) setReadiness(status.status === "ready" ? null : `Service status: ${issue}. Some study actions may be unavailable.`);
+      } catch {
+        if (mounted) setReadiness("StudyMate API is unreachable. Start the backend to use your study materials.");
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 15000);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, []);
 
   const handleLogout = async () => {
     try {
@@ -160,6 +166,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </details>
         </header>
         <main className="mx-auto min-h-[calc(100vh-4rem)] max-w-7xl p-4 sm:p-8">
+          {readiness && <div role="status" className="mb-5 rounded-lg border border-amber-500/50 bg-amber-500/10 p-4 text-sm">{readiness}</div>}
           {children}
         </main>
       </div>

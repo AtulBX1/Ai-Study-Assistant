@@ -8,13 +8,15 @@ vi.mock("next/navigation", () => ({
 }));
 
 describe("main navigation", () => {
-  it("shows Admin only for an administrator", () => {
+  it("hides routes that are still coming soon", () => {
     const { rerender } = render(
       <NavigationLinks isAdmin={false} onNavigate={vi.fn()} />,
     );
     expect(screen.queryByRole("link", { name: "Admin" })).toBeNull();
 
     rerender(<NavigationLinks isAdmin onNavigate={vi.fn()} />);
-    expect(screen.getByRole("link", { name: "Admin" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Admin" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Lab" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Benchmarks" })).toBeNull();
   });
 });
