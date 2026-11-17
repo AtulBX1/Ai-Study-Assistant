@@ -7,7 +7,7 @@ if ($LASTEXITCODE -or $heads.Count -gt 1) { Pop-Location; throw "Alembic must ha
 uv run ruff check . ; if ($LASTEXITCODE) { Pop-Location; exit 1 }
 uv run ruff format --check . ; if ($LASTEXITCODE) { Pop-Location; exit 1 }
 cmd.exe /c 'uv run black --check . 2>&1' ; if ($LASTEXITCODE) { Pop-Location; exit 1 }
-Write-Host "Stage: migration-on-empty-db"
+Write-Host "Stage: model-schema-drift"
 uv run pytest tests/test_migrations.py ; if ($LASTEXITCODE) { Pop-Location; exit 1 }
 uv run pytest ; if ($LASTEXITCODE) { Pop-Location; exit 1 }
 Pop-Location

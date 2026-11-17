@@ -7,11 +7,12 @@ from sqlalchemy import engine_from_config, pool
 
 import app.models  # noqa: F401
 from alembic import context
-from app.core.config import get_settings
+from app.core.config import Settings
 from app.core.database import Base, normalize_database_url
 
 config = context.config
-database_url = get_settings().database_url
+# Alembic commands must use the process environment without loading project secrets.
+database_url = Settings(_env_file=None).database_url
 if database_url is None:
     raise RuntimeError("DATABASE_URL must be set before running Alembic.")
 url = normalize_database_url(database_url)
@@ -25,7 +26,7 @@ if url.get_backend_name() == "sqlite" and url.database not in (
 config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

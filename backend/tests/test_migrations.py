@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 
 import app.models  # noqa: F401
 from alembic import command
@@ -32,6 +32,25 @@ def test_full_migration_chain_creates_model_schema(tmp_path: Path, monkeypatch) 
                 column["name"] for column in inspector.get_columns(table_name)
             }
             assert {column.name for column in model_table.columns} <= actual_columns
+            index_names = {
+                index.name for index in model_table.indexes if index.name is not None
+            }
+            actual_indexes = {
+                index["name"] for index in inspector.get_indexes(table_name)
+            }
+            actual_indexes.update(
+                name
+                for (name,) in engine.connect()
+                .execute(
+                    text(
+                        "SELECT name FROM sqlite_master WHERE type = 'index' "
+                        "AND tbl_name = :table_name"
+                    ),
+                    {"table_name": table_name},
+                )
+                .all()
+            )
+            assert index_names <= actual_indexes
     finally:
         engine.dispose()
 
@@ -87,6 +106,41 @@ def test_migration_chain_recovers_when_syllabus_tables_exist(
     try:
         assert {"syllabi", "syllabus_topics", "chunk_topics"}.issubset(
             inspect(engine).get_table_names()
+        )
+    finally:
+        engine.dispose()
+
+
+def test_schema_drift_migration_skips_existing_local_models_only(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database = tmp_path / "existing-column.sqlite"
+    engine = create_engine(f"sqlite:///{database.as_posix()}")
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, "
+                "local_models_only BOOLEAN NOT NULL DEFAULT 0)"
+            )
+            connection.exec_driver_sql(
+                "CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO alembic_version (version_num) VALUES ('16_web_sources')"
+            )
+    finally:
+        engine.dispose()
+
+    _upgrade(database, monkeypatch)
+    engine = create_engine(f"sqlite:///{database.as_posix()}")
+    try:
+        columns = {column["name"] for column in inspect(engine).get_columns("users")}
+        assert "local_models_only" in columns
+        assert (
+            "17_schema_drift_repair"
+            == engine.connect()
+            .execute(text("SELECT version_num FROM alembic_version"))
+            .scalar_one()
         )
     finally:
         engine.dispose()
