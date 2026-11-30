@@ -123,18 +123,47 @@ def _owned_document(db: Session, document_id: int, owner_id: int) -> Document:
 
 
 def _run_key_points(
-    job_id: str, document_id: int, owner_id: int, engine: str, local_only: bool
+    job_id: str,
+    document_id: int,
+    owner_id: int,
+    engine: str,
+    local_only: bool,
+    length: str,
+    scope: str,
+    unit: str | None,
 ) -> None:
     from app.services.feature_ai import feature_provider
-    from app.services.study.key_points import generate_key_points
+    from app.services.study.key_points import generate_key_points, study_sheet_markdown
 
     with _key_point_lock:
-        _key_point_jobs[job_id] = {"status": "running", "progress": 10}
+        _key_point_jobs[job_id] = {
+            "status": "running",
+            "progress": 10,
+            "stage": "Preparing source sections",
+        }
     db = SessionLocal()
     try:
         document = _owned_document(db, document_id, owner_id)
+
+        def update_progress(stage: str, progress: int) -> None:
+            with _key_point_lock:
+                _key_point_jobs[job_id] = {
+                    "status": "running",
+                    "progress": progress,
+                    "stage": stage,
+                }
+
         provider = feature_provider("summary", local_only=local_only)
-        payload = generate_key_points(db, document, engine, provider)
+        payload = generate_key_points(
+            db,
+            document,
+            engine,
+            provider,
+            length=length,
+            scope=scope,
+            unit=unit,
+            progress_callback=update_progress,
+        )
         record = DocumentSummary(
             document_id=document.id,
             owner_id=owner_id,
@@ -142,20 +171,33 @@ def _run_key_points(
             engine_requested=engine,
             engine_used=payload["engine_used"],
             fallback_reason=payload["fallback_reason"],
-            content="\n".join(item["text"] for item in payload["crux"]),
+            content=study_sheet_markdown(payload),
             items=payload["crux"],
-            generation_metadata={"key_points": payload, "engine": engine},
+            generation_metadata={
+                "key_points": payload,
+                "engine": engine,
+                "length": length,
+                "scope": scope,
+                "unit": unit,
+            },
         )
         db.add(record)
         db.flush()
         payload["id"] = record.id
-        record.generation_metadata = {"key_points": payload, "engine": engine}
+        record.generation_metadata = {
+            "key_points": payload,
+            "engine": engine,
+            "length": length,
+            "scope": scope,
+            "unit": unit,
+        }
         db.commit()
         db.refresh(record)
         with _key_point_lock:
             _key_point_jobs[job_id] = {
                 "status": "complete",
                 "progress": 100,
+                "stage": "Study sheet ready",
                 "result": payload,
             }
     except Exception as exc:
@@ -163,10 +205,29 @@ def _run_key_points(
             _key_point_jobs[job_id] = {
                 "status": "failed",
                 "progress": 100,
+                "stage": "Generation failed",
                 "error": str(exc),
             }
     finally:
         db.close()
+
+
+def _matches_key_points_request(
+    record: DocumentSummary, *, length: str, scope: str, unit: str | None
+) -> bool:
+    metadata = record.generation_metadata
+    if not isinstance(metadata, dict):
+        return False
+    payload = metadata.get("key_points")
+    return (
+        metadata.get("length") == length
+        and metadata.get("scope") == scope
+        and metadata.get("unit") == unit
+        and isinstance(payload, dict)
+        and payload.get("length") == length
+        and isinstance(payload.get("must_know"), list)
+        and isinstance(payload.get("word_count"), int)
+    )
 
 
 @router.post("/{document_id}/key-points", status_code=202)
@@ -176,12 +237,15 @@ def start_key_points(
     db: DatabaseSession,
     user: AuthenticatedUser,
     engine: str = Query("llm", pattern="^(llm|extractive|t5)$"),
+    length: str = Query("standard", pattern="^(short|standard|detailed)$"),
+    scope: str = Query("document", pattern="^(document|unit)$"),
+    unit: str | None = None,
     regenerate: bool = False,
 ):
-    """Queue or return cached chapter key points."""
+    """Queue or return a cached, grounded study sheet."""
     document = _owned_document(db, document_id, user.id)
     if not regenerate:
-        cached = db.scalar(
+        cached_items = db.scalars(
             select(DocumentSummary)
             .where(
                 DocumentSummary.document_id == document_id,
@@ -190,6 +254,17 @@ def start_key_points(
                 DocumentSummary.engine_requested == engine,
             )
             .order_by(DocumentSummary.id.desc())
+        )
+        normalized_unit = unit.strip() if unit and scope == "unit" else None
+        cached = next(
+            (
+                item
+                for item in cached_items
+                if _matches_key_points_request(
+                    item, length=length, scope=scope, unit=normalized_unit
+                )
+            ),
+            None,
         )
         if (
             cached
@@ -205,7 +280,11 @@ def start_key_points(
             }
     job_id = uuid4().hex
     with _key_point_lock:
-        _key_point_jobs[job_id] = {"status": "queued", "progress": 0}
+        _key_point_jobs[job_id] = {
+            "status": "queued",
+            "progress": 0,
+            "stage": "Queued",
+        }
     background_tasks.add_task(
         run_local_job,
         _run_key_points,
@@ -214,8 +293,11 @@ def start_key_points(
         user.id,
         engine,
         user.local_models_only,
+        length,
+        scope,
+        unit.strip() if unit and scope == "unit" else None,
     )
-    return {"job_id": job_id, "status": "queued", "progress": 0}
+    return {"job_id": job_id, "status": "queued", "progress": 0, "stage": "Queued"}
 
 
 @router.get("/{document_id}/key-points")
@@ -225,13 +307,16 @@ def get_key_points(
     user: AuthenticatedUser,
     job_id: str | None = None,
     engine: str = Query("llm", pattern="^(llm|extractive|t5)$"),
+    length: str = Query("standard", pattern="^(short|standard|detailed)$"),
+    scope: str = Query("document", pattern="^(document|unit)$"),
+    unit: str | None = None,
 ):
-    """Read the latest engine-specific key points or job progress."""
+    """Read the matching study sheet or report job progress."""
     _owned_document(db, document_id, user.id)
     if job_id:
         with _key_point_lock:
             return _key_point_jobs.get(job_id, {"status": "missing", "progress": 0})
-    cached = db.scalar(
+    cached_items = db.scalars(
         select(DocumentSummary)
         .where(
             DocumentSummary.document_id == document_id,
@@ -240,6 +325,17 @@ def get_key_points(
             DocumentSummary.engine_requested == engine,
         )
         .order_by(DocumentSummary.id.desc())
+    )
+    normalized_unit = unit.strip() if unit and scope == "unit" else None
+    cached = next(
+        (
+            item
+            for item in cached_items
+            if _matches_key_points_request(
+                item, length=length, scope=scope, unit=normalized_unit
+            )
+        ),
+        None,
     )
     if cached and cached.generation_metadata:
         result = dict(cached.generation_metadata.get("key_points") or {})

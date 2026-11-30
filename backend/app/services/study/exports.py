@@ -6,6 +6,7 @@ import csv
 import re
 from dataclasses import dataclass, field
 from io import BytesIO, StringIO
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -47,6 +48,7 @@ class ExportDocument:
 
     title: str
     blocks: list[ExportBlock]
+    study_sheet: bool = False
 
 
 def _markdown_blocks(markdown: str) -> list[ExportBlock]:
@@ -149,7 +151,13 @@ def _summary_export(db: Session, *, owner_id: int, summary_id: int) -> ExportDoc
             Document.owner_id == owner_id,
         )
     )
-    title = f"Summary - {document.title}" if document else "Document Summary"
+    is_study_sheet = summary.summary_type == "key_points"
+    if document is None:
+        title = "Document Summary"
+    elif is_study_sheet:
+        title = f"Study sheet - {document.title}"
+    else:
+        title = f"Summary - {document.title}"
     blocks = _markdown_blocks(summary.content)
     if summary.page_start is not None and summary.page_end is not None:
         blocks.insert(
@@ -159,7 +167,7 @@ def _summary_export(db: Session, *, owner_id: int, summary_id: int) -> ExportDoc
                 text=f"Pages {summary.page_start}-{summary.page_end}",
             ),
         )
-    return ExportDocument(title=title, blocks=blocks)
+    return ExportDocument(title=title, blocks=blocks, study_sheet=is_study_sheet)
 
 
 def _plan_export(db: Session, *, owner_id: int, plan_id: int) -> ExportDocument:
@@ -322,9 +330,11 @@ def export_pdf(document: ExportDocument) -> bytes:
     """Render a paginated PDF in memory using ReportLab."""
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_LEFT
-    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.pagesizes import A4, letter
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import inch
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.platypus import (
         Paragraph,
         SimpleDocTemplate,
@@ -334,18 +344,56 @@ def export_pdf(document: ExportDocument) -> bytes:
     )
 
     output = BytesIO()
+    if document.study_sheet:
+        font_dir = Path(__import__("reportlab").__file__).resolve().parent / "fonts"
+        pdfmetrics.registerFont(TTFont("StudySheet", str(font_dir / "Vera.ttf")))
+        pdfmetrics.registerFont(TTFont("StudySheet-Bold", str(font_dir / "VeraBd.ttf")))
+        pdfmetrics.registerFontFamily(
+            "StudySheet",
+            normal="StudySheet",
+            bold="StudySheet-Bold",
+            italic="StudySheet",
+            boldItalic="StudySheet-Bold",
+        )
     pdf = SimpleDocTemplate(
         output,
-        pagesize=letter,
+        pagesize=A4 if document.study_sheet else letter,
         title=document.title,
-        leftMargin=0.7 * inch,
-        rightMargin=0.7 * inch,
-        topMargin=0.65 * inch,
-        bottomMargin=0.65 * inch,
+        leftMargin=0.55 * inch if document.study_sheet else 0.7 * inch,
+        rightMargin=0.55 * inch if document.study_sheet else 0.7 * inch,
+        topMargin=0.5 * inch if document.study_sheet else 0.65 * inch,
+        bottomMargin=0.5 * inch if document.study_sheet else 0.65 * inch,
     )
     styles = getSampleStyleSheet()
     body_style = ParagraphStyle(
-        "ExportBody", parent=styles["BodyText"], alignment=TA_LEFT, leading=14
+        "ExportBody",
+        parent=styles["BodyText"],
+        alignment=TA_LEFT,
+        fontName=(
+            "StudySheet" if document.study_sheet else styles["BodyText"].fontName
+        ),
+        fontSize=11 if document.study_sheet else 10,
+        leading=14 if document.study_sheet else 14,
+    )
+    heading_styles = {
+        level: ParagraphStyle(
+            f"StudySheetHeading{level}",
+            parent=styles[f"Heading{level}"],
+            fontName="StudySheet-Bold",
+            fontSize=14 if level == 1 else 12,
+            leading=17 if level == 1 else 15,
+            spaceBefore=8,
+            spaceAfter=4,
+        )
+        for level in range(1, 4)
+    }
+    title_style = ParagraphStyle(
+        "StudySheetTitle",
+        parent=styles["Title"],
+        fontName="StudySheet-Bold",
+        fontSize=16,
+        leading=19,
+        alignment=TA_LEFT,
     )
     table_style = ParagraphStyle(
         "ExportTable", parent=body_style, fontSize=8, leading=10
@@ -357,13 +405,24 @@ def export_pdf(document: ExportDocument) -> bytes:
         nonlocal replaced
         safe_text, was_replaced = _paragraph_text(text, pdf=True)
         replaced = replaced or was_replaced
+        if document.study_sheet:
+            safe_text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", safe_text)
         return Paragraph(safe_text, style)
 
-    story.append(paragraph(document.title, styles["Title"]))
+    story.append(
+        paragraph(
+            document.title, title_style if document.study_sheet else styles["Title"]
+        )
+    )
     story.append(Spacer(1, 8))
     for block in document.blocks:
         if block.kind == "heading":
-            story.append(paragraph(block.text, styles[f"Heading{block.level}"]))
+            style = (
+                heading_styles[block.level]
+                if document.study_sheet
+                else styles[f"Heading{block.level}"]
+            )
+            story.append(paragraph(block.text, style))
         elif block.kind == "bullet":
             story.append(paragraph(f"- {block.text}", body_style))
         elif block.kind == "table":
@@ -412,12 +471,36 @@ def export_docx(document: ExportDocument) -> bytes:
     from docx import Document as WordDocument
 
     word_document = WordDocument()
+    if document.study_sheet:
+        from docx.shared import Inches, Mm, Pt
+
+        section = word_document.sections[0]
+        section.page_width = Mm(210)
+        section.page_height = Mm(297)
+        section.top_margin = Inches(0.5)
+        section.bottom_margin = Inches(0.5)
+        section.left_margin = Inches(0.55)
+        section.right_margin = Inches(0.55)
+        word_document.styles["Normal"].font.name = "Source Sans 3"
+        word_document.styles["Normal"].font.size = Pt(11)
     word_document.add_heading(document.title, level=0)
+
+    def add_text(paragraph: Any, text: str) -> None:
+        if not document.study_sheet:
+            paragraph.add_run(text)
+            return
+        for part in re.split(r"(\*\*.+?\*\*)", text):
+            if not part:
+                continue
+            bold = part.startswith("**") and part.endswith("**")
+            run = paragraph.add_run(part[2:-2] if bold else part)
+            run.bold = bold
+
     for block in document.blocks:
         if block.kind == "heading":
             word_document.add_heading(block.text, level=min(block.level, 3))
         elif block.kind == "bullet":
-            word_document.add_paragraph(block.text, style="List Bullet")
+            add_text(word_document.add_paragraph(style="List Bullet"), block.text)
         elif block.kind == "table":
             if block.rows:
                 table = word_document.add_table(
@@ -430,7 +513,7 @@ def export_docx(document: ExportDocument) -> bytes:
                     for cell, text in zip(cells, row, strict=True):
                         cell.text = text
         else:
-            word_document.add_paragraph(block.text)
+            add_text(word_document.add_paragraph(), block.text)
     output = BytesIO()
     word_document.save(output)
     return output.getvalue()

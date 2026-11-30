@@ -29,18 +29,33 @@ export type KeyPointsResult = {
   engine_requested: string;
   engine_used: string;
   fallback_reason?: string | null;
+  length: "short" | "standard" | "detailed";
+  scope: "document" | "unit";
+  unit?: string | null;
+  word_count: number;
+  word_budget: number;
   crux: KeyPointItem[];
+  must_know: KeyPointItem[];
   sections: Array<{
     title: string;
     page_start: number;
     page_end: number;
     items: KeyPointItem[];
   }>;
+  formulas: KeyPointItem[];
+  exam_tips: KeyPointItem[];
+  self_check: Array<{
+    question: string;
+    answer: string;
+    evidence_sentence: string;
+    page: number;
+  }>;
 };
 export type KeyPointsJob = {
   job_id?: string;
   status: string;
   progress: number;
+  stage?: string;
   result?: KeyPointsResult;
   error?: string;
 };
@@ -223,10 +238,25 @@ async function authorizedDocumentFetch(
 
 export async function requestKeyPoints(
   id: number,
-  engine: string,
+  options: {
+    length: KeyPointsResult["length"];
+    scope: KeyPointsResult["scope"];
+    unit?: string;
+  },
   regenerate = false,
 ): Promise<KeyPointsJob> {
-  const response = await authorizedDocumentFetch(`/documents/${id}/key-points?engine=${engine}&regenerate=${regenerate}`, undefined, { method: "POST" });
+  const query = new URLSearchParams({
+    engine: "llm",
+    length: options.length,
+    scope: options.scope,
+    regenerate: String(regenerate),
+  });
+  if (options.scope === "unit" && options.unit) query.set("unit", options.unit);
+  const response = await authorizedDocumentFetch(
+    `/documents/${id}/key-points?${query.toString()}`,
+    undefined,
+    { method: "POST" },
+  );
   const body = await response.json();
   if (!response.ok) throw normalizeApiError(response.status, body);
   return body as KeyPointsJob;
@@ -235,10 +265,27 @@ export async function requestKeyPoints(
 export async function readKeyPoints(
   id: number,
   jobId?: string,
-  engine = "llm",
+  options: {
+    length: KeyPointsResult["length"];
+    scope: KeyPointsResult["scope"];
+    unit?: string;
+  } = { length: "standard", scope: "document" },
 ): Promise<KeyPointsJob> {
-  const query = jobId ? `job_id=${encodeURIComponent(jobId)}` : `engine=${engine}`;
-  const response = await authorizedDocumentFetch(`/documents/${id}/key-points?${query}`);
+  const query = new URLSearchParams(
+    jobId
+      ? { job_id: jobId }
+      : {
+          engine: "llm",
+          length: options.length,
+          scope: options.scope,
+        },
+  );
+  if (!jobId && options.scope === "unit" && options.unit) {
+    query.set("unit", options.unit);
+  }
+  const response = await authorizedDocumentFetch(
+    `/documents/${id}/key-points?${query.toString()}`,
+  );
   const body = await response.json();
   if (!response.ok) throw normalizeApiError(response.status, body);
   return body as KeyPointsJob;
