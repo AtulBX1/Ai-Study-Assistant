@@ -11,14 +11,29 @@ export class ApiError extends Error {
 }
 
 function getFriendlyMessage(status: number, detail: unknown): string {
-  if (status >= 500 && typeof detail === "object" && detail !== null && "request_id" in detail && typeof detail.request_id === "string") {
-    return `Server error (id ${detail.request_id})`;
+  if (
+    status >= 500 &&
+    typeof detail === "object" &&
+    detail !== null &&
+    "request_id" in detail &&
+    typeof detail.request_id === "string"
+  ) {
+    return `Server error (request id ${detail.request_id})`;
   }
   if (typeof detail === "string" && detail.trim()) return detail;
 
   if (typeof detail === "object" && detail !== null && "detail" in detail) {
     const value = detail.detail;
     if (typeof value === "string" && value.trim()) return value;
+    if (
+      typeof value === "object" &&
+      value !== null &&
+      "message" in value &&
+      typeof value.message === "string" &&
+      value.message.trim()
+    ) {
+      return value.message;
+    }
     if (Array.isArray(value)) {
       const firstMessage = value.find(
         (item: unknown) =>

@@ -118,4 +118,22 @@ describe("typed API client session refresh", () => {
       status: 401,
     });
   });
+
+  it("preserves server request ids and structured API messages", () => {
+    expect(
+      new ApiError(500, { detail: "Internal server error", request_id: "req-7" })
+        .message,
+    ).toBe("Server error (request id req-7)");
+    expect(
+      new ApiError(503, {
+        detail: { message: "AI generation is unavailable." },
+        request_id: "req-8",
+      }).message,
+    ).toBe("Server error (request id req-8)");
+    expect(
+      new ApiError(422, {
+        detail: { message: "Select a supported question type." },
+      }).message,
+    ).toBe("Select a supported question type.");
+  });
 });

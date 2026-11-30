@@ -53,7 +53,7 @@ from app.services.document_ingestion import (
 )
 from app.services.embeddings import EmbeddingService, get_embedding_service
 from app.services.file_storage import FileStorage, create_file_storage
-from app.services.job_queue import JobQueue, create_job_queue
+from app.services.job_queue import JobQueue, create_job_queue, run_local_job
 from app.services.vector_indexing import index_document_chunks
 from app.services.vector_store import VectorStore, get_vector_store
 from app.workers.document_tasks import process_document_job
@@ -207,7 +207,13 @@ def start_key_points(
     with _key_point_lock:
         _key_point_jobs[job_id] = {"status": "queued", "progress": 0}
     background_tasks.add_task(
-        _run_key_points, job_id, document.id, user.id, engine, user.local_models_only
+        run_local_job,
+        _run_key_points,
+        job_id,
+        document.id,
+        user.id,
+        engine,
+        user.local_models_only,
     )
     return {"job_id": job_id, "status": "queued", "progress": 0}
 

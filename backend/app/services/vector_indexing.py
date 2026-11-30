@@ -39,6 +39,9 @@ def index_document_chunks(
     embedder = embedding_service or get_embedding_service()
     settings = get_settings()
     ids = [str(uuid4()) for _ in stored_chunks]
+    db.flush()
+    db.commit()
+    db.close()
     vectors = embedder.embed_texts([chunk.text for chunk in stored_chunks])
     payloads = [
         {
@@ -52,6 +55,7 @@ def index_document_chunks(
     ]
     store.upsert(settings.qdrant_collection, ids, vectors, payloads)
     for chunk, vector_id in zip(stored_chunks, ids, strict=True):
+        db.add(chunk)
         chunk.vector_id = vector_id
     db.flush()
     return len(stored_chunks)

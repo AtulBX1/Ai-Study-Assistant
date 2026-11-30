@@ -541,6 +541,146 @@ def test_ai_only_non_private_does_not_fall_back_offline(
     assert question.options["provider"] == "fake-provider"
 
 
+def test_auto_builds_ten_mixed_questions_with_ai_first_then_offline(
+    client, db_session, monkeypatch
+):
+    user = _user(db_session, "quiz-ten-mixed@example.test")
+    document = Document(
+        owner_id=user.id,
+        title="Twenty-page NLP notes",
+        status="ready",
+        is_private=False,
+    )
+    db_session.add(document)
+    db_session.flush()
+    chunks = [
+        Chunk(
+            doc_id=document.id,
+            page=page,
+            page_start=page,
+            page_end=page,
+            text=("The Python language supports indentation for clear code blocks."),
+            token_count=10,
+            chunk_index=page - 1,
+        )
+        for page in range(1, 21)
+    ]
+    db_session.add_all(chunks)
+    db_session.commit()
+
+    def candidate(kind, chunk, engine):
+        evidence = "The Python language supports indentation for clear code blocks."
+        common = {
+            "source_chunk_id": chunk.id,
+            "page": chunk.page,
+            "difficulty": "medium",
+            "engine": engine,
+            "evidence": evidence,
+            "explanation": evidence,
+        }
+        data = {
+            "multiple_choice": {
+                "question": (
+                    "Which language supports indentation for clear code blocks?"
+                ),
+                "options": [
+                    "Python language",
+                    "Java language",
+                    "Ruby language",
+                    "Kotlin language",
+                ],
+                "correct_answer": "Python language",
+            },
+            "true_false": {
+                "question": (
+                    "True or false: The Python language supports indentation "
+                    "for clear code blocks."
+                ),
+                "options": ["True", "False"],
+                "correct_answer": "True",
+            },
+            "fill_in_the_blank": {
+                "question": (
+                    "Fill in the blank: The Python language supports _____ "
+                    "for clear code blocks."
+                ),
+                "correct_answer": "indentation",
+            },
+            "short_answer": {
+                "question": (
+                    "Which language supports indentation for clear code blocks?"
+                ),
+                "correct_answer": "Python language",
+            },
+        }[kind]
+        return QuizQuestion(type=kind, **common, **data)
+
+    class FakeAI:
+        def __init__(self, provider):
+            self.provider = provider
+            self.calls = 0
+
+        def generate(self, chunk, *, type_cycle, **_kwargs):
+            self.calls += 1
+            if self.calls > 8:
+                return []
+            return [candidate(type_cycle[0], chunk, "ai")]
+
+    class FakeOffline:
+        qa_model = staticmethod(lambda *_args: "Python language")
+
+        def generate(self, chunk, *, type_cycle, question_quota, **_kwargs):
+            return [
+                candidate(kind, chunk, "offline")
+                for kind in type_cycle[:question_quota]
+            ]
+
+    monkeypatch.setattr(quizzes, "_provider", lambda: SimpleNamespace(name="fake"))
+    monkeypatch.setattr(quizzes, "LLMEngine", FakeAI)
+    monkeypatch.setattr(quizzes, "ClassicEngine", FakeOffline)
+    monkeypatch.setattr(
+        quizzes,
+        "validate_generated",
+        lambda *_args, **_kwargs: (True, "valid"),
+    )
+    monkeypatch.setattr(quizzes, "embedding_similarity", lambda *_args: 0.0)
+
+    response = client.post(
+        "/quizzes",
+        headers=_headers(user),
+        json={
+            "document_ids": [document.id],
+            "engine": "auto",
+            "count": 10,
+            "question_types": [
+                "multiple_choice",
+                "true_false",
+                "fill_in_the_blank",
+                "short_answer",
+            ],
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    result = client.get(
+        f"/quizzes/{response.json()['id']}", headers=_headers(user)
+    ).json()
+    questions = result["questions"]
+    assert len(questions) == 10
+    assert sum(question["engine"] == "ai" for question in questions) >= 8
+    assert {question["type"] for question in questions} == {
+        "multiple_choice",
+        "true_false",
+        "fill_in_the_blank",
+        "short_answer",
+    }
+    assert all(question["page"] >= 1 for question in questions)
+    assert all(question["evidence"] for question in questions)
+    for question in questions:
+        if question["type"] == "multiple_choice":
+            assert len(set(question["options"])) == len(question["options"])
+
+
 def test_public_web_quiz_items_are_saved_with_matching_quotes_and_urls(
     client, db_session, monkeypatch
 ):

@@ -13,7 +13,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models import Document, DocumentPage, DocumentStatusEvent
-from app.nlp.preprocessing import normalize_text
 from app.services.chunking import rebuild_document_chunks
 from app.services.embeddings import EmbeddingService
 from app.services.file_storage import FileStorage
@@ -206,7 +205,7 @@ def ingest_document(
                             document_id=document_id,
                             page_number=index,
                             text=text,
-                            cleaned_text=normalize_text(text),
+                            cleaned_text=text,
                             headings=page_data["headings"],
                             tables=tables,
                             ocr_status=ocr_status,
@@ -230,6 +229,7 @@ def ingest_document(
             vector_store=store,
             embedding_service=embedding_service,
         )
+        db.add(document)
         db.commit()
         _record_state(db, document, "ready", 100)
         try:
@@ -239,9 +239,12 @@ def ingest_document(
             from app.services.syllabus import remap_syllabus
 
             mapper = get_embedding_service()
-            for syllabus in db.scalars(
-                select(Syllabus).where(Syllabus.owner_id == document.owner_id)
-            ):
+            syllabi = list(
+                db.scalars(
+                    select(Syllabus).where(Syllabus.owner_id == document.owner_id)
+                )
+            )
+            for syllabus in syllabi:
                 remap_syllabus(
                     db,
                     syllabus,

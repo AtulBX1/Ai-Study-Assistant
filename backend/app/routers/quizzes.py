@@ -27,6 +27,7 @@ from app.models import (
     TopicStat,
     User,
 )
+from app.nlp.preprocessing import strip_number_masks
 from app.services.quiz.exam_export import export_docx, export_pdf
 from app.services.quiz.generation import (
     ClassicEngine,
@@ -397,7 +398,6 @@ def create_quiz(
             },
         )
 
-    offline = ClassicEngine()
     remaining = requested_by_type.copy()
     accepted: list[QuizQuestion] = []
     rejects: Counter[str] = Counter()
@@ -410,6 +410,20 @@ def create_quiz(
         select(DocumentKeyTerm).where(DocumentKeyTerm.document_id.in_(doc_by_id))
     ):
         terms_by_doc[term.document_id].append(term.term)
+    mapped_topic_ids_by_chunk: dict[int, list[int]] = defaultdict(list)
+    if request.syllabus_id is not None:
+        for chunk_id, topic_id in db.execute(
+            select(ChunkTopic.chunk_id, ChunkTopic.topic_id)
+            .where(
+                ChunkTopic.chunk_id.in_([chunk.id for chunk in chunks]),
+                ChunkTopic.topic_id.in_(scoped_topic_names),
+                ChunkTopic.source.in_(["auto", "manual"]),
+            )
+            .order_by(ChunkTopic.chunk_id, ChunkTopic.score.desc())
+        ):
+            mapped_topic_ids_by_chunk[chunk_id].append(topic_id)
+    db.close()
+    offline = ClassicEngine()
     generated_engines: set[str] = set()
 
     def reject(reason: str, kind: str, count: int = 1) -> None:
@@ -424,24 +438,7 @@ def create_quiz(
         engine_label: str,
     ) -> None:
         nonlocal attempted, ai_engine, fallback_reason
-        mapped_ids = (
-            list(
-                db.scalars(
-                    select(ChunkTopic.topic_id)
-                    .where(
-                        ChunkTopic.chunk_id == chunk.id,
-                        (
-                            ChunkTopic.topic_id.in_(scoped_topic_names)
-                            if scoped_topic_names
-                            else False
-                        ),
-                    )
-                    .order_by(ChunkTopic.score.desc())
-                )
-            )
-            if request.syllabus_id is not None
-            else []
-        )
+        mapped_ids = mapped_topic_ids_by_chunk.get(chunk.id, [])
         topic = (
             scoped_topic_names[mapped_ids[0]]
             if mapped_ids
@@ -523,6 +520,14 @@ def create_quiz(
                     if quota:
                         rejects_by_type[kind][reason] += count
         for candidate in generated:
+            candidate.question = strip_number_masks(candidate.question)
+            candidate.correct_answer = strip_number_masks(candidate.correct_answer)
+            candidate.evidence = strip_number_masks(candidate.evidence)
+            candidate.explanation = strip_number_masks(candidate.explanation)
+            if candidate.options is not None:
+                candidate.options = [
+                    strip_number_masks(option) for option in candidate.options
+                ]
             attempted += 1
             kind = candidate.type.value
             if kind not in remaining:

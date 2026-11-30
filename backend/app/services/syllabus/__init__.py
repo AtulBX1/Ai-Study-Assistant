@@ -127,6 +127,19 @@ def remap_syllabus(
     topic_text = [
         " ".join([topic.title, *topic.keywords, *topic.sub_topics]) for topic in topics
     ]
+    existing = db.execute(
+        select(ChunkTopic.chunk_id, ChunkTopic.topic_id, ChunkTopic.source).where(
+            ChunkTopic.chunk_id.in_([chunk.id for chunk in chunks]),
+            ChunkTopic.topic_id.in_([topic.id for topic in topics]),
+        )
+    )
+    manual_by_chunk: dict[int, set[int]] = {}
+    for chunk_id, topic_id, source in existing:
+        if source == "manual":
+            manual_by_chunk.setdefault(chunk_id, set()).add(topic_id)
+    db.commit()
+    db.close()
+
     vectors = np.asarray(
         embedder.embed_texts([chunk.text for chunk in chunks] + topic_text), dtype=float
     )
@@ -134,18 +147,14 @@ def remap_syllabus(
     matrix = chunk_vectors @ topic_vectors.T
     added = 0
     for chunk, scores in zip(chunks, matrix, strict=True):
-        existing = list(
-            db.scalars(
-                select(ChunkTopic).where(
-                    ChunkTopic.chunk_id == chunk.id,
-                    ChunkTopic.topic_id.in_([t.id for t in topics]),
-                )
+        manual = manual_by_chunk.get(chunk.id, set())
+        db.execute(
+            delete(ChunkTopic).where(
+                ChunkTopic.chunk_id == chunk.id,
+                ChunkTopic.topic_id.in_([topic.id for topic in topics]),
+                ChunkTopic.source == "auto",
             )
         )
-        manual = {item.topic_id for item in existing if item.source == "manual"}
-        for item in existing:
-            if item.source == "auto":
-                db.delete(item)
         if manual:
             continue
         candidates = sorted(enumerate(scores), key=lambda pair: pair[1], reverse=True)

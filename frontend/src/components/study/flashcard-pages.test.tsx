@@ -34,6 +34,8 @@ function card(id: number) {
     front: `Card front ${id}`,
     back: `Card back ${id}`,
     sourcePage: id + 2,
+    evidenceSentence: `Evidence sentence for card ${id}.`,
+    sourceType: "glossary",
     documentId: 4,
     deck: "Course.pdf",
     interval: 0,
@@ -71,6 +73,9 @@ describe("flashcard screens", () => {
       fireEvent.keyDown(window, { code: "Space", key: " " });
       expect(await screen.findByText(`Card back ${current}`)).toBeTruthy();
       if (current === 1) {
+        expect(screen.getByText("Evidence: Evidence sentence for card 1.")).toBeTruthy();
+      }
+      if (current === 1) {
         expect(screen.getByRole("link", { name: "Open source page 3" }).getAttribute("href"))
           .toBe("/chat/4?page=3");
       }
@@ -102,6 +107,7 @@ describe("flashcard screens", () => {
     mocks.generateFlashcards.mockResolvedValue({ created: 1, requested: 20, createdBySource: { glossary: 1, cloze: 0, ai: 0 }, shortfallReasons: { insufficient_grounded_facts: 19 } });
     render(<FlashcardDecksPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Generate cards" }));
-    expect(await screen.findByText(/Created 1 of 20 requested cards: glossary 1, cloze 0, AI 0\. Shortfall: insufficient grounded facts/)).toBeTruthy();
+    expect(await screen.findByText(/Created 1 of 20 requested cards: glossary 1, cloze 0, AI 0, wrong-answer 0\. Shortfall: insufficient grounded facts/)).toBeTruthy();
+    expect(mocks.generateFlashcards).toHaveBeenCalledWith(4, expect.objectContaining({ count: 30 }));
   });
 });

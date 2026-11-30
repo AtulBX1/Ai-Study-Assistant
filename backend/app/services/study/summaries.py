@@ -358,9 +358,7 @@ def extract_sections(
                 continue
 
             sec_text = "\n\n".join(
-                (p.cleaned_text or p.text or "").strip()
-                for p in sec_pages
-                if (p.cleaned_text or p.text or "").strip()
+                (p.text or "").strip() for p in sec_pages if (p.text or "").strip()
             )
 
             # Skip outline / non-content chunks
@@ -375,10 +373,7 @@ def extract_sections(
                     page_start=sec_pages[0].page_number,
                     page_end=sec_pages[-1].page_number,
                     text=sec_text,
-                    pages=[
-                        (p.page_number, p.cleaned_text or p.text or "")
-                        for p in sec_pages
-                    ],
+                    pages=[(p.page_number, p.text or "") for p in sec_pages],
                 )
             )
 
@@ -389,9 +384,7 @@ def extract_sections(
         for i in range(0, total_p, block_size):
             chunk_pages = filtered_pages[i : i + block_size]
             sec_text = "\n\n".join(
-                (p.cleaned_text or p.text or "").strip()
-                for p in chunk_pages
-                if (p.cleaned_text or p.text or "").strip()
+                (p.text or "").strip() for p in chunk_pages if (p.text or "").strip()
             )
 
             if not is_content_chunk(sec_text):
@@ -412,10 +405,7 @@ def extract_sections(
                     page_start=start_num,
                     page_end=end_num,
                     text=sec_text,
-                    pages=[
-                        (p.page_number, p.cleaned_text or p.text or "")
-                        for p in chunk_pages
-                    ],
+                    pages=[(p.page_number, p.text or "") for p in chunk_pages],
                 )
             )
 
@@ -800,9 +790,7 @@ def generate_document_summary(
             raise ValueError("No pages found in the requested page range.")
 
         sec_text = "\n\n".join(
-            (p.cleaned_text or p.text or "").strip()
-            for p in filtered_pages
-            if (p.cleaned_text or p.text or "").strip()
+            (p.text or "").strip() for p in filtered_pages if (p.text or "").strip()
         )
         sections = [
             DocumentSection(
@@ -811,12 +799,11 @@ def generate_document_summary(
                 page_start=filtered_pages[0].page_number,
                 page_end=filtered_pages[-1].page_number,
                 text=sec_text,
-                pages=[
-                    (p.page_number, p.cleaned_text or p.text or "")
-                    for p in filtered_pages
-                ],
+                pages=[(p.page_number, p.text or "") for p in filtered_pages],
             )
         ]
+
+    db.close()
 
     # Map Step: summarize each section according to engine with ordered fallback
     # Engine order: requested engine -> next available (llm -> t5 -> extractive)
@@ -1010,7 +997,13 @@ def generate_document_summary(
             )
             markdown_lines.append(f"{combined}\n")
 
-    content_markdown = "\n".join(markdown_lines).strip()
+    from app.nlp.preprocessing import strip_number_masks
+
+    for item in final_items:
+        for key in ("text", "evidence_sentence"):
+            if isinstance(item.get(key), str):
+                item[key] = strip_number_masks(item[key])
+    content_markdown = strip_number_masks("\n".join(markdown_lines).strip())
     fallback_reason_text = (
         " | ".join(dict.fromkeys(fallback_reasons)) if fallback_reasons else None
     )
@@ -1055,9 +1048,9 @@ def generate_document_summary(
     return summary_record
 
 
-def start_summary_job(
-    job_id: str,
+def _run_summary_job(
     db: Session,
+    job_id: str,
     document_id: int,
     owner_id: int,
     summary_type: SummaryType,
@@ -1117,6 +1110,31 @@ def start_summary_job(
             "error": str(exc),
             "owner_id": owner_id,
         }
+
+
+def start_summary_job(
+    job_id: str,
+    document_id: int,
+    owner_id: int,
+    summary_type: SummaryType,
+    engine: EngineType,
+    page_start: int | None,
+    page_end: int | None,
+) -> None:
+    """Run a summary job with an isolated database session."""
+    from app.core.database import SessionLocal
+
+    with SessionLocal() as db:
+        _run_summary_job(
+            db,
+            job_id,
+            document_id,
+            owner_id,
+            summary_type,
+            engine,
+            page_start,
+            page_end,
+        )
 
 
 def get_summary_job_status(job_id: str, owner_id: int) -> dict[str, Any] | None:

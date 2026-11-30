@@ -21,7 +21,13 @@ from app.models import (
     Quiz,
     QuizAttempt,
 )
-from app.services.quiz.generation import clean_chunk_text, extract_json_value
+from app.nlp.preprocessing import strip_number_masks
+from app.services.quiz.generation import (
+    clean_chunk_text,
+    extract_json_value,
+    response_message_content,
+    structured_provider_call,
+)
 from app.services.quiz.validation import has_symbols_or_clutter, is_short_noun_phrase
 from app.services.rag.providers import (
     ProviderError,
@@ -36,6 +42,26 @@ from app.services.study.glossary import (
 
 _CLOZE_TOKEN = "_____"
 _MAX_CARDS = 40
+_FLASHCARD_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "cards": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "answer": {"type": "string"},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["question", "answer", "evidence"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["cards"],
+    "additionalProperties": False,
+}
 
 
 @dataclass(frozen=True)
@@ -71,21 +97,24 @@ def _ai_candidates(
     source = clean_chunk_text(text)
     prompt = (
         "Create up to "
-        f"{count} concise document flashcards as a JSON array. Each object must "
-        'contain "question", "answer", and "evidence". Use only this source. '
+        f"{count} concise document flashcards in a JSON object with a cards "
+        'array. Each card must contain "question", "answer", and "evidence". '
+        "Use only this source. "
         "Evidence must be an exact complete sentence from the source; answers "
         "must be a term or noun phrase of 1-5 words. Return JSON only.\n"
         f"Source:\n{source}"
     )
     try:
-        raw = provider.generate(
+        raw = structured_provider_call(
+            provider,
             prompt,
-            system_prompt=(
-                "Use only the supplied document text and quote evidence exactly."
-            ),
+            ("Use only the supplied document text and quote evidence exactly."),
+            response_schema=_FLASHCARD_RESPONSE_SCHEMA,
         )
-        values = extract_json_value(str(raw))
-        if isinstance(values, dict):
+        values = extract_json_value(response_message_content(raw))
+        if isinstance(values, dict) and isinstance(values.get("cards"), list):
+            values = values["cards"]
+        elif isinstance(values, dict):
             values = [values]
         if not isinstance(values, list):
             return [], "ai_invalid_response"
@@ -134,7 +163,7 @@ def generate_document_flashcards(
     *,
     document: Document,
     owner_id: int,
-    count: int = _MAX_CARDS,
+    count: int = 30,
     page_start: int | None = None,
     page_end: int | None = None,
     also_add_wrong_answers: bool = False,
@@ -236,12 +265,8 @@ def generate_document_flashcards(
             )
         )
 
-    shortfall_reasons: Counter[str] = Counter()
-    if document.is_private:
-        shortfall_reasons["private_document_ai_skipped"] += 1
-    elif provider is None:
-        shortfall_reasons["ai_provider_unavailable"] += 1
-    else:
+    chunks: list[Chunk] = []
+    if provider is not None and not document.is_private:
         chunks = list(
             db.scalars(
                 select(Chunk)
@@ -249,6 +274,39 @@ def generate_document_flashcards(
                 .order_by(Chunk.chunk_index)
             )
         )
+    wrong_answers = (
+        list(
+            db.execute(
+                select(Question, Quiz, Chunk)
+                .join(Quiz, Question.quiz_id == Quiz.id)
+                .join(QuizAttempt, QuizAttempt.quiz_id == Quiz.id)
+                .join(AttemptAnswer, AttemptAnswer.attempt_id == QuizAttempt.id)
+                .outerjoin(Chunk, Question.source_chunk_id == Chunk.id)
+                .where(
+                    Quiz.owner_id == owner_id,
+                    QuizAttempt.user_id == owner_id,
+                    AttemptAnswer.question_id == Question.id,
+                    AttemptAnswer.is_correct.is_(False),
+                    or_(
+                        Quiz.source_document_id == document.id,
+                        Chunk.doc_id == document.id,
+                    ),
+                )
+            )
+        )
+        if also_add_wrong_answers
+        else []
+    )
+
+    shortfall_reasons: Counter[str] = Counter()
+    if document.is_private:
+        shortfall_reasons["private_document_ai_skipped"] += 1
+    elif provider is None:
+        shortfall_reasons["ai_provider_unavailable"] += 1
+    else:
+        db.flush()
+        db.commit()
+        db.close()
         ai_remaining = max(0, count - len(candidates))
         for chunk in chunks:
             if ai_remaining <= 0:
@@ -273,10 +331,12 @@ def generate_document_flashcards(
                     chunk_id=chunk.id,
                     count=ai_remaining,
                 )
+            except RateLimitError:
+                shortfall_reasons["ai_rate_limited"] += 1
+                continue
             except (
                 ProviderError,
                 ProviderUnavailableError,
-                RateLimitError,
                 OSError,
                 RuntimeError,
                 TypeError,
@@ -290,23 +350,6 @@ def generate_document_flashcards(
                 shortfall_reasons[reason] += 1
 
     if also_add_wrong_answers and count > len(candidates):
-        wrong_answers = db.execute(
-            select(Question, Quiz, Chunk)
-            .join(Quiz, Question.quiz_id == Quiz.id)
-            .join(QuizAttempt, QuizAttempt.quiz_id == Quiz.id)
-            .join(AttemptAnswer, AttemptAnswer.attempt_id == QuizAttempt.id)
-            .outerjoin(Chunk, Question.source_chunk_id == Chunk.id)
-            .where(
-                Quiz.owner_id == owner_id,
-                QuizAttempt.user_id == owner_id,
-                AttemptAnswer.question_id == Question.id,
-                AttemptAnswer.is_correct.is_(False),
-                or_(
-                    Quiz.source_document_id == document.id,
-                    Chunk.doc_id == document.id,
-                ),
-            )
-        )
         for question, quiz, chunk in wrong_answers:
             source_document_id = (
                 chunk.doc_id if chunk is not None else None
@@ -337,7 +380,10 @@ def generate_document_flashcards(
     unique_candidates: list[_Candidate] = []
     candidate_keys: set[str] = set()
     for candidate in candidates:
-        key = _fact_key(candidate.front, candidate.back, candidate.evidence)
+        front = strip_number_masks(candidate.front)
+        back = strip_number_masks(candidate.back)
+        evidence = strip_number_masks(candidate.evidence)
+        key = _fact_key(front, back, evidence)
         if key in candidate_keys:
             shortfall_reasons["duplicate_candidates"] += 1
             continue
@@ -361,7 +407,10 @@ def generate_document_flashcards(
     source_counts: Counter[str] = Counter()
     review_time = now or datetime.now(UTC)
     for candidate in unique_candidates:
-        key = _fact_key(candidate.front, candidate.back, candidate.evidence)
+        front = strip_number_masks(candidate.front)
+        back = strip_number_masks(candidate.back)
+        evidence = strip_number_masks(candidate.evidence)
+        key = _fact_key(front, back, evidence)
         if key in existing_keys:
             shortfall_reasons["already_exists"] += 1
             continue
@@ -370,11 +419,11 @@ def generate_document_flashcards(
         card = Flashcard(
             owner_id=owner_id,
             document_id=document.id,
-            front=candidate.front,
-            back=candidate.back,
+            front=front,
+            back=back,
             source_type=candidate.source_type,
             source_page=candidate.page,
-            evidence_sentence=candidate.evidence,
+            evidence_sentence=evidence,
             source_chunk_id=candidate.chunk_id,
             fact_key=key,
             due_at=review_time,

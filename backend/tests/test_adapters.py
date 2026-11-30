@@ -4,11 +4,13 @@ import asyncio
 from collections.abc import Callable
 from io import StringIO
 from pathlib import Path
+from threading import Event, Thread
+from time import sleep
 
 import pytest
 from alembic.config import Config
 from fastapi import BackgroundTasks
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 
 from alembic import command
 from app.core.config import Settings, get_settings
@@ -112,6 +114,79 @@ def test_local_database_uses_sqlite_engine(tmp_path: Path) -> None:
         assert engine.dialect.name == "sqlite"
         assert database.parent.is_dir()
     finally:
+        engine.dispose()
+
+
+def test_sqlite_pragmas_and_concurrent_writers(tmp_path: Path) -> None:
+    database = tmp_path / "concurrent.db"
+    engine = create_database_engine(
+        Settings(database_url=f"sqlite:///{database.as_posix()}")
+    )
+    ready = Event()
+    second_started = Event()
+    release_first = Event()
+    errors: list[BaseException] = []
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE writes (value INTEGER)"))
+
+        connections = [engine.connect(), engine.connect()]
+        try:
+            for connection in connections:
+                assert (
+                    connection.exec_driver_sql("PRAGMA journal_mode")
+                    .scalar_one()
+                    .lower()
+                    == "wal"
+                )
+                assert (
+                    connection.exec_driver_sql("PRAGMA synchronous").scalar_one() == 1
+                )
+                assert (
+                    connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+                    == 15000
+                )
+        finally:
+            for connection in connections:
+                connection.close()
+
+        def first_writer() -> None:
+            try:
+                with engine.begin() as connection:
+                    connection.execute(text("INSERT INTO writes (value) VALUES (1)"))
+                    ready.set()
+                    assert release_first.wait(3)
+            except BaseException as error:
+                errors.append(error)
+
+        def second_writer() -> None:
+            try:
+                assert ready.wait(3)
+                second_started.set()
+                with engine.begin() as connection:
+                    connection.execute(text("INSERT INTO writes (value) VALUES (2)"))
+            except BaseException as error:
+                errors.append(error)
+
+        first = Thread(target=first_writer)
+        second = Thread(target=second_writer)
+        first.start()
+        second.start()
+        assert second_started.wait(3)
+        sleep(0.1)
+        release_first.set()
+        first.join(3)
+        second.join(3)
+        assert not first.is_alive()
+        assert not second.is_alive()
+        assert errors == []
+        with engine.connect() as connection:
+            assert (
+                connection.execute(text("SELECT count(*) FROM writes")).scalar_one()
+                == 2
+            )
+    finally:
+        release_first.set()
         engine.dispose()
 
 

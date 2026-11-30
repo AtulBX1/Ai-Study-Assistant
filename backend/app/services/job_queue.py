@@ -1,9 +1,18 @@
 """Background job queue interface and runtime-specific implementations."""
 
 from collections.abc import Callable, Mapping
+from threading import Lock
 from typing import Any, Protocol
 
 from fastapi import BackgroundTasks
+
+_local_job_writer = Lock()
+
+
+def run_local_job(handler: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run one local background task at a time to serialize its database writes."""
+    with _local_job_writer:
+        return handler(*args, **kwargs)
 
 
 class JobQueue(Protocol):
@@ -29,7 +38,7 @@ class LocalJobQueue:
             handler = self._handlers[task_name]
         except KeyError as error:
             raise ValueError(f"Unknown local background task: {task_name}") from error
-        self._background_tasks.add_task(handler, *args, **kwargs)
+        self._background_tasks.add_task(run_local_job, handler, *args, **kwargs)
 
 
 class CeleryJobQueue:

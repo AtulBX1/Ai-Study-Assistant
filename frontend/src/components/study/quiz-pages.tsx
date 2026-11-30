@@ -44,6 +44,7 @@ const questionTypes = [
   ["fill_in_the_blank", "Fill in the blank"],
   ["short_answer", "Short answer"],
 ] as const;
+type QuizQuestionType = (typeof questionTypes)[number][0];
 
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -312,7 +313,9 @@ export function QuizBuilderPage({
   const [pageStart, setPageStart] = useState("1");
   const [pageEnd, setPageEnd] = useState("");
   const [topic, setTopic] = useState("");
-  const [selectedTypes, setSelectedTypes] = useState<string[]>(questionTypes.map(([value]) => value));
+  const [selectedTypes, setSelectedTypes] = useState<QuizQuestionType[]>(
+    questionTypes.map(([value]) => value),
+  );
   const [questionCount, setQuestionCount] = useState(String(prefillQuestionCount ?? 10));
   const [difficulty, setDifficulty] = useState<"mixed" | "easy" | "medium" | "hard">("mixed");
   const [engine, setEngine] = useState<"auto" | "classic" | "llm">("auto");
@@ -328,6 +331,7 @@ export function QuizBuilderPage({
     engineDetailsError: string | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     void listSyllabi().then(setSyllabi).catch(() => setSyllabi([]));
@@ -372,6 +376,12 @@ export function QuizBuilderPage({
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+    if (selectedTypes.length === 0) {
+      setStatus("idle");
+      setError("Select at least one question type.");
+      return;
+    }
+    setGenerated(null);
     setStatus("generating");
     const requested = Number(questionCount);
     try {
@@ -384,7 +394,7 @@ export function QuizBuilderPage({
         ...(scope === "topic" && topic.trim() ? { topics: [topic.trim()] } : {}),
         ...(scope === "syllabus" ? { syllabus_id: syllabusId, topic_ids: syllabusTopicId ? [syllabusTopicId] : [] } : {}),
         count: requested,
-        question_types: selectedTypes as never,
+        question_types: selectedTypes,
         engine: engine === "llm" ? "ai" : engine === "classic" ? "offline" : "auto",
         difficulty: difficulty === "mixed" ? null : difficulty,
         use_web_search: useWebSearch,
@@ -424,7 +434,7 @@ export function QuizBuilderPage({
     <main className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6">
       <PageHeader title="Build a quiz" description="Choose a source and generation settings." />
       {documentError ? <ErrorState title="Could not load documents" description={documentError} /> : null}
-      <form className="space-y-5" onSubmit={(event) => void onSubmit(event)}>
+      <form ref={formRef} className="space-y-5" onSubmit={(event) => void onSubmit(event)}>
         <label className="block space-y-2 text-sm font-medium">
           Quiz title
           <input className="w-full rounded-md border border-border bg-background px-3 py-2" value={title} onChange={(event) => setTitle(event.target.value)} />
@@ -529,9 +539,16 @@ export function QuizBuilderPage({
                 : "AI provider is disabled because the API does not expose this document's privacy setting; it stays local until privacy can be verified."}
             </p>
           ) : null}
-          <p className="text-xs text-muted-foreground">This API accepts Offline or AI provider engines; Auto uses the documented offline default.</p>
+          <p className="text-xs text-muted-foreground">Auto tries AI first for non-private documents, then uses offline generation to fill any gaps.</p>
         </fieldset>
-        {error ? <ErrorMessage message={error} /> : null}
+        {error ? (
+          <div className="space-y-2">
+            <ErrorMessage message={error} />
+            <Button type="button" variant="outline" onClick={() => formRef.current?.requestSubmit()}>
+              Retry
+            </Button>
+          </div>
+        ) : null}
         <Button type="submit" disabled={status === "generating" || !documentId || documentError !== null}>
           {status === "generating" ? "Generating quiz…" : "Generate quiz"}
         </Button>
@@ -549,7 +566,36 @@ export function QuizBuilderPage({
               {typeof generated.report.web_notice === "string" ? <p role="status" className="text-sm text-muted-foreground">{generated.report.web_notice}</p> : null}
               {generated.engineDetailsError ? <p className="text-sm text-muted-foreground" role="status">Question engine details could not be verified: {generated.engineDetailsError}</p> : null}
               {isRecord(generated.report.pipeline_stages) ? <details className="text-sm text-muted-foreground"><summary className="cursor-pointer">Under the hood</summary><ul className="mt-2 space-y-1">{Object.entries(generated.report.pipeline_stages).map(([stage, detail]) => <li key={stage}><span className="capitalize">{stage}:</span> {String(detail)}</li>)}</ul></details> : null}
-              {isRecord(generated.report.by_type) ? <div className="text-sm"><h3 className="font-medium">Produced / requested by type</h3><ul className="mt-1 grid grid-cols-2 gap-1">{Object.entries(generated.report.by_type).map(([kind, value]) => { const row = isRecord(value) ? value : {}; return <li key={kind}>{kind.replaceAll("_", " ")}: {typeof row.produced === "number" ? row.produced : 0} / {typeof row.requested === "number" ? row.requested : 0}</li>; })}</ul></div> : null}
+              {isRecord(generated.report.by_type) ? (
+                <div className="text-sm">
+                  <h3 className="font-medium">Produced / requested by type</h3>
+                  <ul className="mt-1 grid grid-cols-2 gap-1">
+                    {Object.entries(generated.report.by_type).map(([kind, value]) => {
+                      const row = isRecord(value) ? value : {};
+                      const reasons = isRecord(row.reject_reasons)
+                        ? Object.entries(row.reject_reasons)
+                            .filter(
+                              (entry): entry is [string, number] =>
+                                typeof entry[1] === "number",
+                            )
+                            .map(
+                              ([reason, amount]) =>
+                                `${rejectReasonLabel(reason)} (${amount})`,
+                            )
+                            .join(", ")
+                        : "";
+                      return (
+                        <li key={kind}>
+                          {kind.replaceAll("_", " ")}:{" "}
+                          {typeof row.produced === "number" ? row.produced : 0} /{" "}
+                          {typeof row.requested === "number" ? row.requested : 0}
+                          {reasons ? ` — ${reasons}` : ""}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
               {isRecord(generated.report.top_reject_reasons) ? <div className="text-sm"><h3 className="font-medium">Why some candidates were rejected</h3><ul className="mt-1">{Object.entries(generated.report.top_reject_reasons).slice(0, 3).map(([reason, amount]) => { const count = typeof amount === "number" ? amount : 0; return <li key={reason}>{rejectReasonLabel(reason)}: {count} candidate{count === 1 ? "" : "s"}</li>; })}</ul></div> : null}
               <p className="text-sm text-muted-foreground">
                 {generated.actual < generated.requested

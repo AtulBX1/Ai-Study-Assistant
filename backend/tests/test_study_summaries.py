@@ -620,7 +620,19 @@ def test_summary_records_are_regenerable_listable_deletable_and_owner_scoped(
     )
 
 
-def test_async_summary_job_status_is_authenticated_and_owner_scoped(client, db_session):
+def test_async_summary_job_status_is_authenticated_and_owner_scoped(
+    client, db_session, monkeypatch
+):
+    from sqlalchemy.orm import sessionmaker
+
+    monkeypatch.setattr(
+        "app.core.database.SessionLocal",
+        sessionmaker(
+            bind=db_session.get_bind(),
+            autoflush=False,
+            expire_on_commit=False,
+        ),
+    )
     owner = _user(db_session, "async-summary-owner")
     other = _user(db_session, "async-summary-other")
     doc = _document(db_session, owner)

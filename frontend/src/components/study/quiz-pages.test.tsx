@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/errors";
 import {
   QuizAttemptPage,
   QuizBuilderPage,
@@ -161,6 +162,62 @@ describe("quiz screens", () => {
       question_types: ["multiple_choice", "true_false", "fill_in_the_blank", "short_answer"],
       engine: "ai",
     });
+  });
+
+  it("shows a request id and retries a server error", async () => {
+    mocks.listDocuments.mockResolvedValue([{
+      id: 4,
+      title: "Public.pdf",
+      status: "ready",
+      is_private: false,
+      page_count: 7,
+    }]);
+    mocks.createQuiz
+      .mockRejectedValueOnce(new ApiError(500, { request_id: "req-quiz-42" }))
+      .mockResolvedValueOnce({
+        id: 3,
+        title: "Unit II review",
+        engine: "offline",
+        questionCount: 10,
+        report: {},
+      });
+    render(<QuizBuilderPage />);
+    await screen.findByRole("radio", { name: "AI provider" });
+    fireEvent.click(await screen.findByRole("button", { name: "Generate quiz" }));
+
+    expect(await screen.findByText("Server error (request id req-quiz-42)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(mocks.createQuiz).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows per-type shortfall reasons in plain language", async () => {
+    mocks.listDocuments.mockResolvedValue([{
+      id: 4,
+      title: "Public.pdf",
+      status: "ready",
+      is_private: false,
+      page_count: 7,
+    }]);
+    mocks.createQuiz.mockResolvedValue({
+      id: 3,
+      title: "Unit II review",
+      engine: "auto",
+      questionCount: 9,
+      report: {
+        by_type: {
+          short_answer: {
+            requested: 10,
+            produced: 9,
+            reject_reasons: { provider_unavailable: 1 },
+          },
+        },
+      },
+    });
+    render(<QuizBuilderPage />);
+    await screen.findByRole("radio", { name: "AI provider" });
+    fireEvent.click(await screen.findByRole("button", { name: "Generate quiz" }));
+
+    expect(await screen.findByText(/short answer: 9 \/ 10 — AI provider unavailable \(1\)/)).toBeTruthy();
   });
 
   it("shows partial-result transparency and per-question engine counts", async () => {

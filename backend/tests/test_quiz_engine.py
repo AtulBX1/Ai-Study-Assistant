@@ -353,9 +353,63 @@ def test_llm_response_schema_mode_and_two_parse_failures():
     with pytest.raises(StructuredOutputError) as error:
         engine.generate(SimpleNamespace(id=1, page=1, text="Source"), question_quota=1)
     assert provider.calls == 2
-    assert provider.schema["type"] == "array"
+    assert provider.schema["type"] == "object"
+    assert provider.schema["properties"]["questions"]["type"] == "array"
     assert error.value.parse_failures == 2
     assert engine.last_parse_failures == 2
+
+
+def test_llm_uses_only_message_content_and_retries_invalid_json():
+    from app.services.quiz import generation
+
+    generation._LLM_RESPONSE_CACHE.clear()
+    payload = {
+        "question": "True or false: Cats are mammals living in family homes.",
+        "type": "true_false",
+        "options": ["True", "False"],
+        "correct_answer": "True",
+        "evidence": "Cats are mammals living in family homes.",
+        "explanation": "Cats are mammals living in family homes.",
+        "difficulty": "easy",
+    }
+
+    class FakeProvider:
+        def __init__(self):
+            self.calls = 0
+
+        def generate_json(self, prompt, *, response_schema, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "choices": [{"message": {"content": "not JSON"}}],
+                    "metadata": json.dumps([payload]),
+                }
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": ("```json\n" + json.dumps([payload]) + "\n```")
+                        }
+                    }
+                ]
+            }
+
+    provider = FakeProvider()
+    engine = LLMEngine(provider, min_delay_seconds=0)
+    questions = engine.generate(
+        SimpleNamespace(
+            id=709,
+            page=8,
+            text="Cats are mammals living in family homes.",
+        ),
+        question_quota=1,
+        type_cycle=("true_false",),
+    )
+
+    assert provider.calls == 2
+    assert provider.calls == engine.request_count
+    assert questions[0].page == 8
+    assert questions[0].source_chunk_id == 709
 
 
 def test_false_statements_swap_readable_same_type_terms_and_honor_quota():

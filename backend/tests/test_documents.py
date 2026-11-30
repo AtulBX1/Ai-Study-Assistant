@@ -22,7 +22,6 @@ from app.models import (
     Syllabus,
     User,
 )
-from app.nlp.preprocessing import normalize_text
 from app.routers.documents import (
     get_document_embedding_service,
     get_document_file_storage,
@@ -285,7 +284,8 @@ def test_ingestion_extracts_structured_tables(
     assert page is not None
     assert page.tables
     assert "Module | Pages" in page.text
-    assert page.cleaned_text == normalize_text(page.text)
+    assert page.cleaned_text == page.text
+    assert "<num>" not in page.cleaned_text.lower()
 
 
 def test_scanned_page_records_clear_marker_when_tesseract_is_unavailable(

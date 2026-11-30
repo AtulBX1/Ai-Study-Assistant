@@ -340,7 +340,7 @@ def generate_flashcards(
     document_id: int,
     db: DatabaseSession,
     user: AuthenticatedUser,
-    count: Annotated[int, Query(ge=1, le=40)] = 40,
+    count: Annotated[int, Query(ge=1, le=40)] = 30,
     page_start: Annotated[int | None, Query(ge=1)] = None,
     page_end: Annotated[int | None, Query(ge=1)] = None,
     chapter: Annotated[str | None, Query(min_length=1, max_length=255)] = None,
@@ -364,17 +364,10 @@ def generate_flashcards(
         )
     provider = None
     if not document.is_private:
-        from app.core.config import get_settings
-        from app.routers.quizzes import _provider
         from app.services.feature_ai import feature_provider
 
         try:
-            if user.local_models_only:
-                provider = feature_provider("flashcards", local_only=True)
-            elif get_settings().feature_flashcards_provider:
-                provider = feature_provider("flashcards")
-            else:
-                provider = _provider()
+            provider = feature_provider("flashcards", local_only=user.local_models_only)
         except ProviderUnavailableError:
             provider = None
     created, report = generate_document_flashcards(
@@ -854,7 +847,6 @@ def create_summary(
         job_queue.enqueue(
             "generate_summary",
             job_id,
-            db,
             document.id,
             user.id,
             request.summary_type,

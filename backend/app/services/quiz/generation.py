@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from app.nlp.preprocessing import strip_number_masks
 from app.services.quiz.schemas import QuizQuestion
 from app.services.quiz.validation import (
     GENERIC_ANSWERS,
@@ -77,7 +78,7 @@ VERB_OR_MODAL_STARTS = {
     "would",
 }
 TOKEN = re.compile(r"[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*")
-LLM_PROMPT_VERSION = "quiz-json-v3-evidence"
+LLM_PROMPT_VERSION = "quiz-json-v4-schema-content"
 _LLM_RESPONSE_CACHE: dict[tuple[int, str, str], list[QuizQuestion]] = {}
 
 
@@ -271,18 +272,86 @@ def normalize_question_item(item: Any) -> dict[str, Any]:
     }
 
 
-def _structured_provider_call(
+def response_message_content(response: Any) -> str:
+    """Return generated text only, never provider metadata or serialized objects."""
+    if isinstance(response, str):
+        return response
+    if isinstance(response, dict):
+        choices = response.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            message = choices[0].get("message")
+        else:
+            message = response.get("message")
+    else:
+        choices = getattr(response, "choices", None)
+        if choices:
+            message = getattr(choices[0], "message", None)
+        else:
+            message = getattr(response, "message", None)
+    content = (
+        message.get("content")
+        if isinstance(message, dict)
+        else getattr(message, "content", None)
+    )
+    if not isinstance(content, str):
+        raise ValueError("Provider response did not contain message.content.")
+    return content
+
+
+def _quiz_response_schema() -> dict[str, Any]:
+    item_schema = {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string"},
+            "type": {
+                "type": "string",
+                "enum": [
+                    "multiple_choice",
+                    "true_false",
+                    "fill_in_the_blank",
+                    "short_answer",
+                ],
+            },
+            "options": {
+                "anyOf": [
+                    {"type": "array", "items": {"type": "string"}},
+                    {"type": "null"},
+                ]
+            },
+            "correct_answer": {"type": "string"},
+            "evidence": {"type": "string"},
+            "explanation": {"type": "string"},
+            "difficulty": {"type": "string", "enum": ["easy", "medium", "hard"]},
+        },
+        "required": [
+            "question",
+            "type",
+            "options",
+            "correct_answer",
+            "evidence",
+            "explanation",
+            "difficulty",
+        ],
+        "additionalProperties": False,
+    }
+    return {
+        "type": "object",
+        "properties": {"questions": {"type": "array", "items": item_schema}},
+        "required": ["questions"],
+        "additionalProperties": False,
+    }
+
+
+def structured_provider_call(
     provider: Any,
     prompt: str,
     system_prompt: str,
     *,
     max_tokens: int | None = None,
-) -> str:
+    response_schema: dict[str, Any] | None = None,
+) -> Any:
     """Use a provider response schema API when one is exposed by Step 11."""
-    schema = {
-        "type": "array",
-        "items": QuizQuestion.model_json_schema(),
-    }
+    schema = response_schema or _quiz_response_schema()
     for method_name in ("generate_structured", "generate_json"):
         method = getattr(provider, method_name, None)
         if method is None:
@@ -441,6 +510,7 @@ def clean_chunk_text(text: str) -> str:
         line = re.sub(r"\bCPPLANGUAGE\b", "C++", line, flags=re.I)
         line = re.sub(r"\b(C|F)SHARPLANGUAGE\b", r"\1#", line, flags=re.I)
         line = line.replace(";", ". ")
+        line = strip_number_masks(line)
         line = re.sub(r"\s+", " ", line).strip(" \t|;:")
         if (
             not line
@@ -1049,9 +1119,10 @@ class LLMEngine:
             "If it has no teachable facts, return []. Return JSON only."
         )
         prompt_prefix = (
-            "Return a JSON array with no prose. Each item must satisfy this schema: "
-            + json.dumps(QuizQuestion.model_json_schema())
-            + ". Ignore unknown fields in your internal reasoning. Use keys "
+            "Return one JSON object with a questions array and no prose. Each "
+            "item must satisfy this schema: "
+            + json.dumps(_quiz_response_schema())
+            + ". Use keys "
             "question, type, options, correct_answer, evidence, explanation, "
             "and difficulty. "
             "Every evidence value must be one exact complete sentence copied "
@@ -1087,8 +1158,14 @@ class LLMEngine:
             raw = self._call_with_throttle(
                 attempt_prompt, system_prompt, max_tokens=max_tokens
             )
+            try:
+                content = response_message_content(raw)
+            except (ValueError, TypeError, KeyError) as error:
+                self.last_parse_failures += 1
+                validation_errors.append(str(error))
+                continue
             diagnostics = self._provider_diagnostics()
-            if diagnostics.get("finish_reason") == "length" or not str(raw).strip():
+            if diagnostics.get("finish_reason") == "length" or not content.strip():
                 self.truncated_outputs += 1
                 if attempt + 1 < self.parse_retries:
                     max_tokens = max(max_tokens + 200, 2000)
@@ -1099,7 +1176,7 @@ class LLMEngine:
                     parse_failures=0,
                 )
             try:
-                data = extract_json_value(str(raw))
+                data = extract_json_value(content)
                 if isinstance(data, dict):
                     data = [data]
                 if not isinstance(data, list):
@@ -1167,7 +1244,7 @@ class LLMEngine:
 
     def _call_with_throttle(
         self, prompt: str, system_prompt: str, *, max_tokens: int
-    ) -> str:
+    ) -> Any:
         from app.services.rag.providers import ProviderUnavailableError, RateLimitError
 
         backoff = min(1.0, self.backoff_cap_seconds)
@@ -1188,7 +1265,7 @@ class LLMEngine:
             self.request_count += 1
             self._last_request_at = time.monotonic()
             try:
-                return _structured_provider_call(
+                return structured_provider_call(
                     self.provider,
                     prompt,
                     system_prompt,

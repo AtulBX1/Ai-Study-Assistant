@@ -150,6 +150,11 @@ def normalize_text(text: str) -> str:
     return " ".join(normalized.split())
 
 
+def strip_number_masks(text: str) -> str:
+    """Remove preprocessing-only numeric masks from user-facing generated text."""
+    return re.sub(r"<\s*num\s*>", "", text, flags=re.IGNORECASE)
+
+
 def sentence_segmentation(text: str) -> list[str]:
     """Split text into sentences, using spaCy for English when available."""
     if detect_language(text) == "en":

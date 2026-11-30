@@ -1,6 +1,8 @@
 """Fake-only tests for grounded glossary and owner-scoped flashcards."""
 
+import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 from app.models import (
     Chunk,
@@ -14,6 +16,7 @@ from app.models import (
     Quiz,
     User,
 )
+from app.services.study.flashcards import _ai_candidates
 from app.services.study.sm2 import schedule_review
 from tests.conftest import access_token_for
 
@@ -241,7 +244,7 @@ def test_document_flashcards_generate_without_any_quiz_and_are_deduplicated(
 
     assert first.status_code == 201, first.text
     assert first.json()["created"] == 2
-    assert first.json()["requested"] == 40
+    assert first.json()["requested"] == 30
     assert first.json()["created_by_source"] == {
         "glossary": 1,
         "cloze": 1,
@@ -270,6 +273,89 @@ def test_document_flashcards_generate_without_any_quiz_and_are_deduplicated(
     assert second.status_code == 201
     assert second.json()["created"] == 0
     assert db_session.query(Quiz).filter_by(source_document_id=document.id).count() == 0
+
+
+def test_ai_flashcards_request_schema_and_keep_page_evidence():
+    sentence = "Attention mechanisms let models focus on relevant tokens."
+    captured = {}
+
+    class FakeProvider:
+        def generate_json(self, prompt, *, response_schema, **_kwargs):
+            captured["schema"] = response_schema
+            captured["prompt"] = prompt
+            return (
+                "```json\n"
+                + json.dumps(
+                    {
+                        "cards": [
+                            {
+                                "question": (
+                                    "What helps models focus on relevant tokens?"
+                                ),
+                                "answer": "attention mechanisms",
+                                "evidence": sentence,
+                            }
+                        ]
+                    }
+                )
+                + "\n```"
+            )
+
+    cards, reason = _ai_candidates(
+        provider=FakeProvider(),
+        text=sentence,
+        page_text=sentence,
+        page=6,
+        chunk_id=91,
+        count=1,
+    )
+
+    assert reason is None
+    assert len(cards) == 1
+    assert cards[0].page == 6
+    assert cards[0].evidence == sentence
+    assert captured["schema"]["properties"]["cards"]["type"] == "array"
+
+
+def test_flashcard_route_uses_its_feature_provider(client, db_session, monkeypatch):
+    from app.routers import study
+
+    owner = _user(db_session, "flashcard-feature-owner")
+    document = _document(db_session, owner)
+    document.is_private = False
+    db_session.commit()
+    provider = SimpleNamespace(name="flashcards-provider")
+    requested = {}
+
+    def fake_provider(feature, *, local_only=False):
+        requested["feature"] = feature
+        requested["local_only"] = local_only
+        return provider
+
+    monkeypatch.setattr("app.services.feature_ai.feature_provider", fake_provider)
+    monkeypatch.setattr(
+        study,
+        "generate_document_flashcards",
+        lambda *_args, **_kwargs: (
+            [],
+            {
+                "requested": 1,
+                "created": 0,
+                "created_by_source": {},
+                "shortfall_reasons": {},
+            },
+        ),
+    )
+
+    response = client.post(
+        f"/study/documents/{document.id}/flashcards/generate",
+        headers=_headers(owner),
+        params={"count": 1},
+    )
+
+    assert response.status_code == 201
+    assert requested == {"feature": "flashcards", "local_only": False}
+    assert response.json()["pipeline_stages"]["generation"] == "flashcards-provider"
 
 
 def test_ai_flashcards_are_batched_and_require_page_evidence(
@@ -320,7 +406,10 @@ def test_ai_flashcards_are_batched_and_require_page_evidence(
             )
 
     provider = FakeProvider()
-    monkeypatch.setattr("app.routers.quizzes._provider", lambda: provider)
+    monkeypatch.setattr(
+        "app.services.feature_ai.feature_provider",
+        lambda feature, **_kwargs: provider,
+    )
     response = client.post(
         f"/study/documents/{document.id}/flashcards/generate",
         headers=_headers(owner),

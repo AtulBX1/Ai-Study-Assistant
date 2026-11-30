@@ -211,6 +211,8 @@ class RAGChatPipeline:
             for c in chunks
         ]
 
+        db.commit()
+        db.close()
         retriever = get_retriever("hybrid", user_id, records)
         initial_results = retriever.retrieve(
             query, list(owned_docs.keys()), k=max(top_k * 3, 10)
@@ -385,6 +387,8 @@ class RAGChatPipeline:
         history = [{"role": m.role, "content": m.content} for m in recent_messages]
 
         # 2. Rewrite follow-up query
+        db.commit()
+        db.close()
         search_query = self.rewrite_query(query, history)
 
         # 3. Hybrid retrieval + rerank
@@ -559,6 +563,8 @@ class RAGChatPipeline:
         answer_tokens: list[str] = []
         citations: list[dict[str, Any]] = []
 
+        db.commit()
+        db.close()
         try:
             if isinstance(active_provider, ExtractiveProvider):
                 extractive_ans, citations = active_provider.answer_with_chunks(

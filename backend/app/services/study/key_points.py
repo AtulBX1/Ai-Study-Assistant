@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Document, DocumentPage
+from app.nlp.preprocessing import strip_number_masks
 from app.services.study.summaries import (
     DocumentSection,
     extract_sections,
@@ -51,6 +52,7 @@ def generate_key_points(
         )
     )
     sections = extract_sections(pages)
+    db.close()
     result = []
     crux = []
     fallback = None
@@ -133,9 +135,23 @@ def generate_key_points(
         )
     if not crux:
         crux = [item for section in result for item in section["items"][:1]][:5]
+
+    def clean_item(item: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **item,
+            **{
+                key: strip_number_masks(value)
+                for key, value in item.items()
+                if isinstance(value, str) and key in {"text", "evidence_sentence"}
+            },
+        }
+
     return {
-        "crux": crux[:5],
-        "sections": result,
+        "crux": [clean_item(item) for item in crux[:5]],
+        "sections": [
+            {**section, "items": [clean_item(item) for item in section["items"]]}
+            for section in result
+        ],
         "engine_requested": engine,
         "engine_used": (
             next(iter(engines_used)) if len(engines_used) == 1 else "hybrid"

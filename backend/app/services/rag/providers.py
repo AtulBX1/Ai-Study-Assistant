@@ -100,27 +100,47 @@ class GeminiProvider:
         return self.api_key.strip()
 
     def _build_payload(
-        self, prompt: str, system_prompt: str | None = None
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        *,
+        json_mode: bool = False,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
+        settings = get_settings()
         payload: dict[str, Any] = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": 0.2,
-                "maxOutputTokens": get_settings().llm_max_output_tokens,
+                "maxOutputTokens": max_tokens or settings.llm_max_output_tokens,
             },
         }
+        if json_mode:
+            payload["generationConfig"]["responseMimeType"] = "application/json"
         if system_prompt:
             payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
         return payload
 
-    def stream(self, prompt: str, system_prompt: str | None = None) -> Iterator[str]:
+    def stream(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        *,
+        json_mode: bool = False,
+        max_tokens: int | None = None,
+    ) -> Iterator[str]:
         api_key = self._ensure_api_key()
         model = self.model_name.strip()
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent"
             f"?key={api_key}&alt=sse"
         )
-        payload = self._build_payload(prompt, system_prompt)
+        payload = self._build_payload(
+            prompt,
+            system_prompt,
+            json_mode=json_mode,
+            max_tokens=max_tokens,
+        )
 
         backoff = self.initial_backoff
         start_time = time.perf_counter()
@@ -205,6 +225,23 @@ class GeminiProvider:
     def generate(self, prompt: str, system_prompt: str | None = None) -> str:
         chunks = list(self.stream(prompt, system_prompt))
         return "".join(chunks)
+
+    def generate_json(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        *,
+        max_tokens: int | None = None,
+        **_: Any,
+    ) -> str:
+        return "".join(
+            self.stream(
+                prompt,
+                system_prompt,
+                json_mode=True,
+                max_tokens=max_tokens,
+            )
+        )
 
 
 class GroqProvider:

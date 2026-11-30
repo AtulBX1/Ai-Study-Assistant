@@ -66,14 +66,14 @@ export function FlashcardDecksPage({ prefillDocumentId, prefillTopic }: { prefil
       const selectedScope = scope[document.id] ?? "document";
       const range = pageRanges[document.id] ?? ["1", String(document.page_count ?? "")];
       const result = await generateFlashcards(document.id, {
-        count: Number(counts[document.id] || 40),
+        count: Number(counts[document.id] || 30),
         ...(selectedScope === "pages" ? { page_start: Number(range[0]), ...(range[1] ? { page_end: Number(range[1]) } : {}) } : {}),
         ...(selectedScope === "topic" && topics[document.id] ? { chapter: topics[document.id] } : {}),
       });
       setPipelineStages((current) => ({ ...current, [document.id]: result.pipelineStages }));
       setNotice((current) => ({
         ...current,
-        [document.id]: `Created ${result.created} of ${result.requested} requested cards: glossary ${result.createdBySource.glossary ?? 0}, cloze ${result.createdBySource.cloze ?? 0}, AI ${result.createdBySource.ai ?? 0}.${result.created < result.requested ? ` Shortfall: ${Object.keys(result.shortfallReasons).length ? Object.keys(result.shortfallReasons).map((key) => key.replaceAll("_", " ")).join(", ") : "not enough new grounded facts were available"}.` : ""}`,
+        [document.id]: `Created ${result.created} of ${result.requested} requested cards: glossary ${result.createdBySource.glossary ?? 0}, cloze ${result.createdBySource.cloze ?? 0}, AI ${result.createdBySource.ai ?? 0}, wrong-answer ${result.createdBySource.wrong_answer ?? 0}.${result.created < result.requested ? ` Shortfall: ${Object.keys(result.shortfallReasons).length ? Object.keys(result.shortfallReasons).map((key) => key.replaceAll("_", " ")).join(", ") : "not enough new grounded facts were available"}.` : ""}`,
       }));
       await load();
     } catch (reason) {
@@ -112,7 +112,7 @@ export function FlashcardDecksPage({ prefillDocumentId, prefillTopic }: { prefil
                 </div>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <label className="text-sm">Generation scope <select aria-label={`Scope for ${document.title}`} className="ml-2 rounded border bg-background p-2" value={scope[document.id] ?? "document"} onChange={(e) => setScope((v) => ({ ...v, [document.id]: e.target.value as "document" | "pages" | "topic" }))}><option value="document">Document</option><option value="pages">Page range</option><option value="topic">Topic</option></select></label>
-                  <label className="text-sm">Count <input aria-label={`Card count for ${document.title}`} className="ml-2 w-20 rounded border bg-background p-2" type="number" min="1" max="40" value={counts[document.id] ?? "40"} onChange={(e) => setCounts((v) => ({ ...v, [document.id]: e.target.value }))} /></label>
+                  <label className="text-sm">Count <input aria-label={`Card count for ${document.title}`} className="ml-2 w-20 rounded border bg-background p-2" type="number" min="1" max="40" value={counts[document.id] ?? "30"} onChange={(e) => setCounts((v) => ({ ...v, [document.id]: e.target.value }))} /></label>
                   {scope[document.id] === "pages" && <div className="flex gap-2"><input aria-label="Page from" type="number" min="1" className="w-24 rounded border bg-background p-2" placeholder="From" value={(pageRanges[document.id] ?? ["1", ""])[0]} onChange={(e) => setPageRanges((v) => ({ ...v, [document.id]: [e.target.value, (v[document.id] ?? ["1", ""])[1]] }))} /><input aria-label="Page to" type="number" min="1" className="w-24 rounded border bg-background p-2" placeholder="To" value={(pageRanges[document.id] ?? ["1", ""])[1]} onChange={(e) => setPageRanges((v) => ({ ...v, [document.id]: [(v[document.id] ?? ["1", ""])[0], e.target.value] }))} /></div>}
                   {scope[document.id] === "topic" && <input aria-label="Flashcard topic" className="rounded border bg-background p-2" placeholder="Topic" value={topics[document.id] ?? ""} onChange={(e) => setTopics((v) => ({ ...v, [document.id]: e.target.value }))} />}
                 </div>
@@ -275,7 +275,12 @@ export function FlashcardReviewPage({ documentId }: { documentId?: number }) {
                   <p className="mb-4 text-xs uppercase tracking-wide text-muted-foreground">{flipped ? "Answer" : "Prompt"}</p>
                   <p className="text-xl font-medium">{flipped ? currentCard.back : currentCard.front}</p>
                   {!flipped ? <p className="mt-5 text-sm text-muted-foreground">Click or press Space to flip</p> : null}
-                  {flipped ? <p className="mt-5 text-sm text-muted-foreground">Source: page {currentCard.sourcePage}</p> : null}
+                  {flipped ? (
+                    <div className="mt-5 space-y-1 text-sm text-muted-foreground">
+                      <p>Source: page {currentCard.sourcePage}</p>
+                      <p>Evidence: {currentCard.evidenceSentence || "No evidence was returned."}</p>
+                    </div>
+                  ) : null}
                 </div>
               </CardContent>
             </Card>

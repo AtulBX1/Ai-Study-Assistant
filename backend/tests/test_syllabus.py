@@ -112,7 +112,7 @@ def test_manual_mapping_survives_auto_remap(db_session):
     db_session.add(manual)
     db_session.flush()
     remap_syllabus(db_session, syllabus, user.id, FakeEmbedder(), threshold=0.7)
-    assert manual in db_session.query(ChunkTopic).all()
+    assert db_session.get(ChunkTopic, manual.id) is not None
 
 
 def test_syllabus_owner_isolation(client, db_session):

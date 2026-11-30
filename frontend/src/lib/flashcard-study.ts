@@ -8,6 +8,8 @@ export type Flashcard = {
   front: string;
   back: string;
   sourcePage: number;
+  evidenceSentence: string;
+  sourceType: string;
   documentId: number;
   deck: string | null;
   interval: number;
@@ -43,6 +45,8 @@ function cardFrom(value: unknown): Flashcard {
     front: typeof value.front === "string" ? value.front : "",
     back: typeof value.back === "string" ? value.back : "",
     sourcePage: requiredNumber(value.source_page, "source page"),
+    evidenceSentence: typeof value.evidence_sentence === "string" ? value.evidence_sentence : "",
+    sourceType: typeof value.source_type === "string" ? value.source_type : "unknown",
     documentId: requiredNumber(value.document_id, "document id"),
     deck: typeof value.deck === "string" ? value.deck : null,
     interval: typeof value.interval === "number" ? value.interval : 0,
@@ -98,7 +102,7 @@ export async function generateFlashcards(
   const bySource = isRecord(data.created_by_source) ? data.created_by_source : {};
   const reasons = isRecord(data.shortfall_reasons) ? data.shortfall_reasons : {};
   const stages = isRecord(data.pipeline_stages) ? data.pipeline_stages : {};
-  return { created: data.created, requested: typeof data.requested === "number" ? data.requested : options.count ?? 40, createdBySource: Object.fromEntries(Object.entries(bySource).filter((entry): entry is [string, number] => typeof entry[1] === "number")), shortfallReasons: Object.fromEntries(Object.entries(reasons).filter((entry): entry is [string, number] => typeof entry[1] === "number")), pipelineStages: Object.fromEntries(Object.entries(stages).filter((entry): entry is [string, string] => typeof entry[1] === "string")) };
+  return { created: data.created, requested: typeof data.requested === "number" ? data.requested : options.count ?? 30, createdBySource: Object.fromEntries(Object.entries(bySource).filter((entry): entry is [string, number] => typeof entry[1] === "number")), shortfallReasons: Object.fromEntries(Object.entries(reasons).filter((entry): entry is [string, number] => typeof entry[1] === "number")), pipelineStages: Object.fromEntries(Object.entries(stages).filter((entry): entry is [string, string] => typeof entry[1] === "string")) };
 }
 
 export async function reviewFlashcard(
