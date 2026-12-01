@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -17,6 +18,7 @@ import {
   type KeyPointsResult,
 } from "@/lib/documents";
 import { downloadStudyExport } from "@/lib/quiz-study";
+import { getCoverage, getSyllabus, listSyllabi, type SyllabusNode, type SyllabusSummary } from "@/lib/syllabus";
 
 type Length = KeyPointsResult["length"];
 type Scope = KeyPointsResult["scope"];
@@ -85,19 +87,25 @@ function copyText(result: KeyPointsResult): string {
 }
 
 export default function SummaryPage() {
+  const searchParams = useSearchParams();
   const [selected, setSelected] = useState<number | null>(null);
   const [job, setJob] = useState<string | undefined>();
   const [length, setLength] = useState<Length>("standard");
   const [scope, setScope] = useState<Scope>("document");
   const [unit, setUnit] = useState("");
+  const [syllabi, setSyllabi] = useState<SyllabusSummary[]>([]);
+  const [syllabusId, setSyllabusId] = useState<number | null>(null);
+  const [topicId, setTopicId] = useState<number | null>(null);
+  const [topicOptions, setTopicOptions] = useState<SyllabusNode[]>([]);
+  const [topicPages, setTopicPages] = useState<number[]>([]);
   const [actionError, setActionError] = useState<string | null>(null);
   const docs = useQuery({
     queryKey: ["documents", "summary-picker"],
     queryFn: () => listDocuments(0, 100),
   });
-  const options = { length, scope, ...(scope === "unit" ? { unit } : {}) };
+  const options = { length, scope, ...(scope === "unit" ? { unit, ...(topicPages.length ? { pages: topicPages } : {}) } : {}) };
   const points = useQuery({
-    queryKey: ["study-sheet", selected, job, length, scope, unit],
+    queryKey: ["study-sheet", selected, job, length, scope, unit, topicPages],
     queryFn: () => readKeyPoints(selected!, job, options),
     enabled: selected !== null,
     refetchInterval: (query) =>
@@ -107,6 +115,34 @@ export default function SummaryPage() {
         : false,
   });
   const result = points.data?.result;
+
+  useEffect(() => {
+    const requestedSyllabus = Number(searchParams.get("syllabusId"));
+    const requestedTopic = Number(searchParams.get("topicId"));
+    void listSyllabi().then(async (all) => {
+      setSyllabi(all);
+      const current = all.find((item) => item.id === requestedSyllabus) ?? all.find((item) => item.active);
+      if (!current) return;
+      setSyllabusId(current.id);
+      const [detail, coverage] = await Promise.all([getSyllabus(current.id), getCoverage(current.id)]);
+      const flatten = (nodes: SyllabusNode[]): SyllabusNode[] => nodes.flatMap((node) => [node, ...flatten(node.children ?? [])]);
+      const topics = flatten(detail.tree);
+      setTopicOptions(topics);
+      const topic = topics.find((item) => item.id === requestedTopic);
+      if (!topic?.id) return;
+      setTopicId(topic.id);
+      setUnit(topic.title);
+      setScope("unit");
+      const row = coverage.topics.find((item) => item.topic_id === topic.id);
+      const sourceDocumentId = row?.documents[0];
+      setTopicPages(
+        row?.pages_by_document?.find((item) => item.document_id === sourceDocumentId)?.pages ??
+          row?.pages ??
+          [],
+      );
+      if (sourceDocumentId) setSelected(sourceDocumentId);
+    }).catch((error: unknown) => setActionError(error instanceof Error ? error.message : "Could not load syllabus topics."));
+  }, [searchParams]);
 
   const start = async (regenerate = false) => {
     if (selected === null) return;
@@ -156,6 +192,70 @@ export default function SummaryPage() {
     }
   };
 
+  const chooseSyllabus = async (id: number) => {
+    setSyllabusId(id || null);
+    setTopicId(null);
+    setTopicPages([]);
+    if (!id) {
+      setTopicOptions([]);
+      return;
+    }
+    try {
+      const detail = await getSyllabus(id);
+      const flatten = (nodes: SyllabusNode[]): SyllabusNode[] =>
+        nodes.flatMap((node) => [node, ...flatten(node.children ?? [])]);
+      setTopicOptions(flatten(detail.tree));
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not load syllabus topics.");
+    }
+  };
+
+  const chooseTopic = async (id: number) => {
+    setTopicId(id || null);
+    setJob(undefined);
+    if (!id || !syllabusId) {
+      setTopicPages([]);
+      setScope("document");
+      setUnit("");
+      return;
+    }
+    try {
+      const coverage = await getCoverage(syllabusId);
+      const topic = topicOptions.find((item) => item.id === id);
+      const row = coverage.topics.find((item) => item.topic_id === id);
+      const sourceDocumentId = row?.documents[0];
+      setTopicPages(
+        row?.pages_by_document?.find((item) => item.document_id === sourceDocumentId)?.pages ??
+          row?.pages ??
+          [],
+      );
+      setUnit(topic?.title ?? "");
+      setScope("unit");
+      if (sourceDocumentId) {
+        setSelected(sourceDocumentId);
+      } else {
+        setActionError("No notes for this topic: upload notes covering it.");
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not load syllabus coverage.");
+    }
+  };
+
+  const chooseDocument = async (id: number) => {
+    setSelected(id || null);
+    setJob(undefined);
+    if (!topicId || !syllabusId || !id) return;
+    try {
+      const coverage = await getCoverage(syllabusId);
+      const row = coverage.topics.find((item) => item.topic_id === topicId);
+      setTopicPages(
+        row?.pages_by_document?.find((item) => item.document_id === id)?.pages ?? [],
+      );
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not load topic pages.");
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -170,11 +270,7 @@ export default function SummaryPage() {
               id="summary-doc"
               className="min-h-10 rounded-md border border-border bg-background px-3"
               value={selected ?? ""}
-              onChange={(event) => {
-                setSelected(Number(event.target.value) || null);
-                setJob(undefined);
-                setActionError(null);
-              }}
+              onChange={(event) => void chooseDocument(Number(event.target.value) || 0)}
             >
               <option value="">Choose a document</option>
               {docs.data
@@ -186,6 +282,20 @@ export default function SummaryPage() {
                 ))}
             </select>
           </label>
+          <label className="grid gap-1 text-sm font-medium" htmlFor="sheet-syllabus">
+            Syllabus
+            <select id="sheet-syllabus" className="min-h-10 rounded-md border border-border bg-background px-3" value={syllabusId ?? ""} onChange={(event) => void chooseSyllabus(Number(event.target.value) || 0)}>
+              <option value="">Choose syllabus</option>
+              {syllabi.map((syllabus) => <option key={syllabus.id} value={syllabus.id}>{syllabus.title}{syllabus.active ? " · active" : ""}</option>)}
+            </select>
+          </label>
+          {topicOptions.length > 0 && <label className="grid gap-1 text-sm font-medium" htmlFor="sheet-topic">
+            Syllabus unit/topic
+            <select id="sheet-topic" className="min-h-10 rounded-md border border-border bg-background px-3" value={topicId ?? ""} onChange={(event) => void chooseTopic(Number(event.target.value) || 0)}>
+              <option value="">Whole document</option>
+              {topicOptions.map((topic) => <option key={topic.id ?? topic.title} value={topic.id}>{topic.title}</option>)}
+            </select>
+          </label>}
           <label className="grid gap-1 text-sm font-medium" htmlFor="sheet-length">
             Length
             <select
@@ -270,6 +380,7 @@ export default function SummaryPage() {
         </p>
       ) : null}
       {actionError ? <p role="alert">{actionError}</p> : null}
+      {actionError?.startsWith("No notes for this topic") ? <Link className="text-sm underline" href="/library">Upload notes covering this topic</Link> : null}
 
       {result ? (
         <article className="mx-auto max-w-[720px] space-y-8 text-[17px] leading-[1.65]">

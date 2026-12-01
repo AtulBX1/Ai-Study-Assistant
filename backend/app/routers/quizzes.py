@@ -45,6 +45,7 @@ from app.services.rag.providers import (
     ProviderUnavailableError,
     RateLimitError,
 )
+from app.services.syllabus import descendant_topic_ids, syllabus_note_document_ids
 from app.services.web_search import web_quiz_items
 
 router = APIRouter(prefix="/quizzes", tags=["quizzes"])
@@ -209,30 +210,48 @@ def create_quiz(
         selected_topics = list(db.scalars(topic_query))
         if request.topic_ids and len(selected_topics) != len(set(request.topic_ids)):
             raise HTTPException(404, "One or more syllabus topics were not found.")
-        scoped_topic_names = {topic.id: topic.title for topic in selected_topics}
+        scoped_topic_ids = descendant_topic_ids(
+            db, syllabus.id, [topic.id for topic in selected_topics]
+        )
+        all_topics = list(
+            db.scalars(
+                select(SyllabusTopic).where(SyllabusTopic.id.in_(scoped_topic_ids))
+            )
+        )
+        scoped_topic_names = {topic.id: topic.title for topic in all_topics}
+        note_document_ids = syllabus_note_document_ids(syllabus)
         if selected_topics:
             syllabus_chunk_ids = set(
                 db.scalars(
-                    select(ChunkTopic.chunk_id).where(
+                    select(ChunkTopic.chunk_id)
+                    .join(Chunk, ChunkTopic.chunk_id == Chunk.id)
+                    .where(
                         ChunkTopic.topic_id.in_(scoped_topic_names),
                         ChunkTopic.source.in_(["auto", "manual"]),
+                        (
+                            Chunk.doc_id.in_(note_document_ids)
+                            if note_document_ids
+                            else False
+                        ),
                     )
                 )
             )
         else:
             syllabus_chunk_ids = set()
         if not syllabus_chunk_ids:
-            names = ", ".join(scoped_topic_names.values()) or "selected topics"
             return {
                 "id": None,
                 "title": request.title,
                 "engine": request.engine,
                 "questions": 0,
-                "message": f"no material found for {names}",
+                "message": (
+                    "No notes mapped to this syllabus scope. "
+                    "Attach notes and run mapping."
+                ),
                 "report": {"accepted": 0},
             }
     document_ids = request.document_ids
-    if not document_ids and syllabus_chunk_ids:
+    if request.syllabus_id is not None and syllabus_chunk_ids:
         document_ids = list(
             db.scalars(
                 select(Chunk.doc_id).where(Chunk.id.in_(syllabus_chunk_ids)).distinct()
@@ -277,7 +296,9 @@ def create_quiz(
     private_selected = any(doc_by_id[chunk.doc_id].is_private for chunk in chunks)
     web_sources: list[dict[str, str]] = []
     web_notice = None
-    if request.use_web_search:
+    if request.use_web_search and request.syllabus_id is not None:
+        web_notice = "Syllabus-scoped quizzes use only mapped notes."
+    elif request.use_web_search:
         if user.local_models_only:
             web_notice = (
                 "Web search is unavailable in local-only mode; "

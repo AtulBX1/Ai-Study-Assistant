@@ -182,6 +182,7 @@ def main() -> int:
     page_text = page.get("text", "") if isinstance(page.get("text"), str) else ""
     words = re.findall(r"[A-Za-z][A-Za-z'-]{2,}", page_text)
     query_text = " ".join(words[:8]) or "Explain the key idea in this document"
+    scope_term = words[0] if words else "document"
 
     search = (
         api.request(
@@ -229,6 +230,8 @@ def main() -> int:
                 "syllabus map",
                 "syllabus coverage",
                 "syllabus topic quiz",
+                "syllabus topic flashcards",
+                "syllabus topic summary",
             ]
         ):
             blocked(feature, login)
@@ -253,6 +256,8 @@ def main() -> int:
                 "syllabus map",
                 "syllabus coverage",
                 "syllabus topic quiz",
+                "syllabus topic flashcards",
+                "syllabus topic summary",
             ]
         ):
             blocked(feature, document_result)
@@ -437,8 +442,10 @@ def main() -> int:
             body={
                 "title": "API smoke syllabus",
                 "text": (
-                    "Unit I: NLP Foundations\n1. Text Processing\n2. Language Models"
+                    f"Unit I: {scope_term}\n1. Text Processing\n"
+                    f"Unit II: {scope_term} Language Models\n1. Sequence Models"
                 ),
+                "note_document_ids": [args.document_id],
             },
         )
         syllabus = (
@@ -449,23 +456,44 @@ def main() -> int:
         topics = syllabus.get("tree", []) if syllabus_id else []
         first_topic = topics[0] if topics else {}
         topic_id = first_topic.get("id")
-        if syllabus_id and topic_id:
+        second_topic = topics[1] if len(topics) > 1 else {}
+        second_topic_id = second_topic.get("id")
+        if syllabus_id and topic_id and second_topic_id:
             map_result = api.request("POST", f"/syllabi/{syllabus_id}/remap")
-            record("syllabus map", map_result)
-            if isinstance(chunk_id, int):
-                attach_result = api.request(
-                    "POST",
-                    f"/syllabi/{syllabus_id}/topics/{topic_id}/chunks",
-                    body={
-                        "document_id": args.document_id,
-                        "page_start": page_number,
-                        "page_end": page_number,
-                    },
+            map_ok = record("syllabus map", map_result)
+            for label, unit_id in (("unit I", topic_id), ("unit II", second_topic_id)):
+                attach_result = (
+                    api.request(
+                        "POST",
+                        f"/syllabi/{syllabus_id}/topics/{unit_id}/chunks",
+                        body={
+                            "document_id": args.document_id,
+                            "page_start": page_number,
+                            "page_end": page_number,
+                        },
+                    )
+                    if isinstance(chunk_id, int)
+                    else Result(0, "source chunk not found", "-")
                 )
-                if attach_result.status >= 400:
-                    rows[-1] = ("syllabus map", "FAIL", attach_result)
+                map_ok = record(f"syllabus map {label}", attach_result) and map_ok
             coverage_result = api.request("GET", f"/syllabi/{syllabus_id}/coverage")
-            record("syllabus coverage", coverage_result)
+            coverage_payload = (
+                coverage_result.payload
+                if isinstance(coverage_result.payload, dict)
+                else {}
+            )
+            record(
+                "syllabus coverage",
+                coverage_result,
+                valid=(
+                    map_ok
+                    and len(coverage_payload.get("units", [])) == 2
+                    and all(
+                        unit.get("documents")
+                        for unit in coverage_payload.get("units", [])
+                    )
+                ),
+            )
             quiz_result = api.request(
                 "POST",
                 "/quizzes",
@@ -487,12 +515,94 @@ def main() -> int:
                 quiz_result,
                 valid=bool(quiz_payload.get("questions", 0)),
             )
+            flashcards_result = api.request(
+                "POST",
+                f"/study/syllabi/{syllabus_id}/topics/{topic_id}/flashcards/generate",
+                query={"count": 5},
+            )
+            flashcards_payload = (
+                flashcards_result.payload
+                if isinstance(flashcards_result.payload, dict)
+                else {}
+            )
+            record(
+                "syllabus topic flashcards",
+                flashcards_result,
+                valid=(
+                    isinstance(flashcards_payload.get("created"), int)
+                    and isinstance(flashcards_payload.get("cards"), list)
+                    and all(
+                        card.get("syllabus_topic_id")
+                        for card in flashcards_payload.get("cards", [])
+                    )
+                ),
+            )
+            summary_result = api.request(
+                "POST",
+                f"/documents/{args.document_id}/key-points",
+                query={
+                    "engine": "extractive",
+                    "length": "short",
+                    "scope": "unit",
+                    "unit": scope_term,
+                    "pages": str(page_number),
+                    "regenerate": "true",
+                },
+            )
+            summary_payload = (
+                summary_result.payload
+                if isinstance(summary_result.payload, dict)
+                else {}
+            )
+            job_id = summary_payload.get("job_id")
+            for _ in range(120):
+                if summary_payload.get("status") in {"complete", "failed"}:
+                    break
+                if not isinstance(job_id, str):
+                    break
+                time.sleep(0.5)
+                poll = api.request(
+                    "GET",
+                    f"/documents/{args.document_id}/key-points",
+                    query={"job_id": job_id},
+                )
+                if isinstance(poll.payload, dict):
+                    summary_payload = poll.payload
+                if poll.status >= 400:
+                    summary_result = poll
+                    break
+            summary_ready = summary_payload.get("status") == "complete"
+            if summary_ready:
+                summary_result = Result(
+                    summary_result.status,
+                    "study sheet generated",
+                    summary_result.request_id,
+                    summary_payload,
+                )
+            elif summary_payload.get("status") == "failed":
+                summary_result = Result(
+                    500,
+                    _safe_detail(summary_payload.get("error", "study sheet failed")),
+                    summary_result.request_id,
+                    summary_payload,
+                )
+            record(
+                "syllabus topic summary",
+                summary_result,
+                valid=(
+                    summary_ready
+                    and isinstance(summary_payload.get("result"), dict)
+                    and bool(summary_payload["result"].get("crux"))
+                ),
+            )
         else:
             prerequisite = syllabus_result
             for feature in (
                 "syllabus map",
                 "syllabus coverage",
                 "syllabus topic quiz",
+                "syllabus topic flashcards",
+                "syllabus topic summary",
             ):
                 blocked(feature, prerequisite)
 

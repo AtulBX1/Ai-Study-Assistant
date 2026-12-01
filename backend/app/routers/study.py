@@ -29,6 +29,8 @@ from app.models import (
     GlossaryTerm,
     StudyPlan,
     StudyPlanItem,
+    Syllabus,
+    SyllabusTopic,
     User,
 )
 from app.routers.chat import get_rag_pipeline
@@ -41,7 +43,10 @@ from app.services.study.concept_graph import (
     graph_definitions,
 )
 from app.services.study.exports import content_disposition, generate_export
-from app.services.study.flashcards import generate_document_flashcards
+from app.services.study.flashcards import (
+    generate_document_flashcards,
+    generate_syllabus_flashcards,
+)
 from app.services.study.glossary import (
     grounded_custom_term,
     normalize_term,
@@ -63,6 +68,7 @@ from app.services.study.summaries import (
     get_summary_job_status,
     start_summary_job,
 )
+from app.services.syllabus import descendant_topic_ids
 
 router = APIRouter(prefix="/study", tags=["study"])
 export_router = APIRouter(tags=["exports"])
@@ -288,6 +294,7 @@ def _card_payload(card: Flashcard, deck: str | None = None) -> dict[str, Any]:
         "evidence_sentence": card.evidence_sentence,
         "deck": deck,
         "document_id": card.document_id,
+        "syllabus_topic_id": card.syllabus_topic_id,
         "due_at": card.due_at,
         "ease": card.ease,
         "interval": card.interval,
@@ -393,6 +400,46 @@ def generate_flashcards(
             or getattr(provider, "name", "classic rules"),
             "validation": "local evidence + answer validation",
         },
+    }
+
+
+@router.post(
+    "/syllabi/{syllabus_id}/topics/{topic_id}/flashcards/generate", status_code=201
+)
+def generate_syllabus_topic_flashcards(
+    syllabus_id: int,
+    topic_id: int,
+    db: DatabaseSession,
+    user: AuthenticatedUser,
+    count: Annotated[int, Query(ge=1, le=40)] = 30,
+) -> dict[str, Any]:
+    syllabus = db.scalar(
+        select(Syllabus).where(Syllabus.id == syllabus_id, Syllabus.owner_id == user.id)
+    )
+    if syllabus is None:
+        raise HTTPException(404, "Syllabus not found.")
+    topic = db.scalar(
+        select(SyllabusTopic).where(
+            SyllabusTopic.id == topic_id,
+            SyllabusTopic.syllabus_id == syllabus.id,
+        )
+    )
+    if topic is None:
+        raise HTTPException(404, "Syllabus topic not found.")
+    topic_ids = descendant_topic_ids(db, syllabus.id, [topic.id])
+    cards, report = generate_syllabus_flashcards(
+        db,
+        syllabus=syllabus,
+        topic_ids=topic_ids,
+        owner_id=user.id,
+        count=count,
+    )
+    db.commit()
+    return {
+        "syllabus_id": syllabus.id,
+        "topic_id": topic.id,
+        **report,
+        "cards": [_card_payload(card, topic.title) for card in cards],
     }
 
 

@@ -7,7 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { PageHeader } from "@/components/ui/page-header";
-import { getDueFlashcards, getFlashcardDeckStats, generateFlashcards, reviewFlashcard, suspendFlashcard, deleteFlashcard, type Flashcard, type FlashcardDeckStats, type FlashcardRating } from "@/lib/flashcard-study";
+import { getDueFlashcards, getFlashcardDeckStats, generateFlashcards, generateSyllabusFlashcards, reviewFlashcard, suspendFlashcard, deleteFlashcard, type Flashcard, type FlashcardDeckStats, type FlashcardRating } from "@/lib/flashcard-study";
 import { listDocuments, type DocumentRecord } from "@/lib/documents";
 
 const ratings: FlashcardRating[] = ["Again", "Hard", "Good", "Easy"];
@@ -16,7 +16,7 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "The flashcard request could not be completed.";
 }
 
-export function FlashcardDecksPage({ prefillDocumentId, prefillTopic }: { prefillDocumentId?: number; prefillTopic?: string } = {}) {
+export function FlashcardDecksPage({ prefillDocumentId, prefillTopic, prefillSyllabusId, prefillTopicId }: { prefillDocumentId?: number; prefillTopic?: string; prefillSyllabusId?: number; prefillTopicId?: number } = {}) {
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [decks, setDecks] = useState<Record<number, FlashcardDeckStats>>({});
   const [newCounts, setNewCounts] = useState<Record<number, number>>({});
@@ -29,6 +29,8 @@ export function FlashcardDecksPage({ prefillDocumentId, prefillTopic }: { prefil
   const [pageRanges, setPageRanges] = useState<Record<number, [string, string]>>({});
   const [topics, setTopics] = useState<Record<number, string>>(prefillTopic ? { [prefillDocumentId ?? 0]: prefillTopic } : {});
   const [counts, setCounts] = useState<Record<number, string>>({});
+  const [syllabusNotice, setSyllabusNotice] = useState("");
+  const [syllabusBusy, setSyllabusBusy] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
@@ -81,6 +83,26 @@ export function FlashcardDecksPage({ prefillDocumentId, prefillTopic }: { prefil
     } finally {
       setGenerating(null);
     }
+
+  }
+
+  async function generateTopicCards() {
+    if (!prefillSyllabusId || !prefillTopicId) return;
+    setSyllabusBusy(true);
+    setSyllabusNotice("");
+    try {
+      const result = await generateSyllabusFlashcards(prefillSyllabusId, prefillTopicId);
+      setSyllabusNotice(
+        result.created
+          ? `Created ${result.created} source-grounded cards.`
+          : "No notes for this topic: upload notes covering it.",
+      );
+      await load();
+    } catch (reason) {
+      setSyllabusNotice(messageOf(reason));
+    } finally {
+      setSyllabusBusy(false);
+    }
   }
 
   return (
@@ -90,6 +112,13 @@ export function FlashcardDecksPage({ prefillDocumentId, prefillTopic }: { prefil
         description="Review grounded cards using spaced repetition."
         action={<Link href="/flashcards/review"><Button>Review due cards</Button></Link>}
       />
+      {prefillSyllabusId && prefillTopicId ? (
+        <Card><CardContent className="space-y-3 p-4">
+          <h2 className="font-semibold">Syllabus topic flashcards</h2>
+          <Button disabled={syllabusBusy} onClick={() => void generateTopicCards()}>{syllabusBusy ? "Generating…" : "Generate cards from mapped notes"}</Button>
+          <p role="status" aria-live="polite" className="text-sm">{syllabusNotice}</p>
+        </CardContent></Card>
+      ) : null}
       {loading ? <p role="status" aria-live="polite">Loading flashcard decks…</p> : null}
       {error ? <ErrorState title="Could not load decks" description={error} /> : null}
       {!loading && !error && documents.length === 0 ? (

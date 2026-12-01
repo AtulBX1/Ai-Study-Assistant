@@ -206,7 +206,9 @@ describe("study screen", () => {
           input instanceof Request
             ? new URL(input.url)
             : new URL(String(input), "http://localhost:8000");
-        if (requestUrl.pathname === "/chat/sessions") return Response.json([]);
+        if (requestUrl.pathname === "/chat/sessions" || requestUrl.pathname === "/syllabi") {
+          return Response.json([]);
+        }
         return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
       }),
     );

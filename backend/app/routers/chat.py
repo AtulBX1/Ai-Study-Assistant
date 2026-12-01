@@ -11,8 +11,17 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.dependencies.auth import get_current_user
-from app.models import ChatSession, Message, User
+from app.models import (
+    ChatSession,
+    Chunk,
+    ChunkTopic,
+    Message,
+    Syllabus,
+    SyllabusTopic,
+    User,
+)
 from app.services.rag import RAGChatPipeline
+from app.services.syllabus import descendant_topic_ids, syllabus_note_document_ids
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 DatabaseSession = Annotated[Session, Depends(get_db)]
@@ -64,6 +73,7 @@ class PostMessageRequest(BaseModel):
     mode: Literal["normal", "simple", "in-depth", "exam-style"] = "normal"
     language: Literal["English", "Hindi", "Punjabi"] = "English"
     doc_ids: list[int] | None = None
+    topic_id: int | None = Field(default=None, gt=0)
     use_web_search: bool = False
 
 
@@ -196,6 +206,35 @@ def post_message(
     from app.core.config import get_settings
     from app.services.feature_ai import feature_provider, feature_resources
 
+    allowed_chunk_ids = None
+    topic_context = None
+    if request.topic_id is not None:
+        if user.active_syllabus_id is None:
+            raise HTTPException(422, "Choose an active syllabus before filtering chat.")
+        topic = db.scalar(
+            select(SyllabusTopic).where(
+                SyllabusTopic.id == request.topic_id,
+                SyllabusTopic.syllabus_id == user.active_syllabus_id,
+            )
+        )
+        if topic is None:
+            raise HTTPException(404, "Syllabus topic not found.")
+        topic_context = topic.title
+        topic_ids = descendant_topic_ids(db, user.active_syllabus_id, [topic.id])
+        syllabus = db.get(Syllabus, user.active_syllabus_id)
+        document_ids = syllabus_note_document_ids(syllabus) if syllabus else []
+        allowed_chunk_ids = list(
+            db.scalars(
+                select(ChunkTopic.chunk_id)
+                .join(Chunk, ChunkTopic.chunk_id == Chunk.id)
+                .where(
+                    ChunkTopic.topic_id.in_(topic_ids),
+                    Chunk.doc_id.in_(document_ids) if document_ids else False,
+                )
+                .distinct()
+            )
+        )
+
     routed_pipeline = copy(pipeline)
     if (
         user.local_models_only
@@ -230,6 +269,8 @@ def post_message(
         mode=request.mode,
         language=request.language,
         doc_ids=request.doc_ids,
+        allowed_chunk_ids=allowed_chunk_ids,
+        topic_context=topic_context,
         use_web_search=request.use_web_search,
     )
 

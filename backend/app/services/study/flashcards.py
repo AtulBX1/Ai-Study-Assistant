@@ -3,6 +3,7 @@
 import hashlib
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.models import (
     AttemptAnswer,
     Chunk,
+    ChunkTopic,
     Document,
     DocumentPage,
     Flashcard,
@@ -20,6 +22,8 @@ from app.models import (
     Question,
     Quiz,
     QuizAttempt,
+    Syllabus,
+    SyllabusTopic,
 )
 from app.nlp.preprocessing import strip_number_masks
 from app.services.quiz.generation import (
@@ -448,3 +452,93 @@ def generate_document_flashcards(
         "shortfall_reasons": dict(shortfall_reasons.most_common(5)),
     }
     return created, report
+
+
+def generate_syllabus_flashcards(
+    db: Session,
+    *,
+    syllabus: Syllabus,
+    topic_ids: Sequence[int],
+    owner_id: int,
+    count: int = 30,
+) -> tuple[list[Flashcard], dict[str, Any]]:
+    """Create extractive, evidence-backed cards from notes mapped to a topic tree."""
+    count = min(max(count, 1), _MAX_CARDS)
+    document_ids = syllabus.web_sources.get("note_document_ids", [])
+    if not isinstance(document_ids, list) or not document_ids:
+        return [], {"requested": count, "created": 0, "reason": "no_notes"}
+    rows = list(
+        db.execute(
+            select(ChunkTopic, Chunk)
+            .join(Chunk, ChunkTopic.chunk_id == Chunk.id)
+            .join(Document, Chunk.doc_id == Document.id)
+            .where(
+                ChunkTopic.topic_id.in_(topic_ids),
+                Chunk.doc_id.in_(document_ids),
+                Document.owner_id == owner_id,
+                Document.status == "ready",
+            )
+            .order_by(ChunkTopic.topic_id, Chunk.id)
+        )
+    )
+    created: list[Flashcard] = []
+    seen: set[str] = set()
+    existing = {
+        (card.document_id, card.fact_key)
+        for card in db.scalars(
+            select(Flashcard).where(
+                Flashcard.owner_id == owner_id,
+                Flashcard.syllabus_topic_id.in_(topic_ids),
+            )
+        )
+        if card.fact_key
+    }
+    topics = {
+        topic.id: topic
+        for topic in db.scalars(
+            select(SyllabusTopic).where(SyllabusTopic.id.in_(topic_ids))
+        )
+    }
+    for mapping, chunk in rows:
+        topic = topics.get(mapping.topic_id)
+        if topic is None:
+            continue
+        for sentence in split_sentences(clean_chunk_text(chunk.text)):
+            evidence = normalize_term(sentence)
+            if len(evidence.split()) < 7 or len(evidence) > 1600:
+                continue
+            page = mapping.page_start or chunk.page_start or chunk.page
+            key = hashlib.sha256(
+                f"{chunk.doc_id}\x1f{mapping.topic_id}\x1f{evidence}".encode()
+            ).hexdigest()
+            if key in seen or (chunk.doc_id, key) in existing:
+                continue
+            card = Flashcard(
+                owner_id=owner_id,
+                document_id=chunk.doc_id,
+                front=f"What do the notes explain about {topic.title}?",
+                back=sentence,
+                source_type="syllabus",
+                source_page=page,
+                evidence_sentence=sentence,
+                fact_key=key,
+                source_chunk_id=chunk.id,
+                syllabus_topic_id=mapping.topic_id,
+            )
+            db.add(card)
+            created.append(card)
+            seen.add(key)
+            if len(created) >= count:
+                db.flush()
+                return created, {
+                    "requested": count,
+                    "created": len(created),
+                    "generation": "local extractive",
+                }
+    db.flush()
+    return created, {
+        "requested": count,
+        "created": len(created),
+        "generation": "local extractive",
+        "reason": "insufficient_grounded_facts" if len(created) < count else None,
+    }

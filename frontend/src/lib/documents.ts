@@ -242,6 +242,7 @@ export async function requestKeyPoints(
     length: KeyPointsResult["length"];
     scope: KeyPointsResult["scope"];
     unit?: string;
+    pages?: number[];
   },
   regenerate = false,
 ): Promise<KeyPointsJob> {
@@ -252,6 +253,7 @@ export async function requestKeyPoints(
     regenerate: String(regenerate),
   });
   if (options.scope === "unit" && options.unit) query.set("unit", options.unit);
+  if (options.pages?.length) query.set("pages", options.pages.join(","));
   const response = await authorizedDocumentFetch(
     `/documents/${id}/key-points?${query.toString()}`,
     undefined,
@@ -269,6 +271,7 @@ export async function readKeyPoints(
     length: KeyPointsResult["length"];
     scope: KeyPointsResult["scope"];
     unit?: string;
+    pages?: number[];
   } = { length: "standard", scope: "document" },
 ): Promise<KeyPointsJob> {
   const query = new URLSearchParams(
@@ -283,6 +286,7 @@ export async function readKeyPoints(
   if (!jobId && options.scope === "unit" && options.unit) {
     query.set("unit", options.unit);
   }
+  if (!jobId && options.pages?.length) query.set("pages", options.pages.join(","));
   const response = await authorizedDocumentFetch(
     `/documents/${id}/key-points?${query.toString()}`,
   );

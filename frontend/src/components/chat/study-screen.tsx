@@ -48,6 +48,7 @@ import {
 } from "@/components/chat/message-controls";
 import type { PdfViewerHandle } from "@/components/chat/pdf-viewer";
 import { findCitationPassage, isNotFoundRefusal } from "@/lib/study-utils";
+import { getSyllabus, listSyllabi, type SyllabusNode } from "@/lib/syllabus";
 
 const PdfViewer = dynamic(
   () => import("@/components/chat/pdf-viewer").then((module) => module.PdfViewer),
@@ -244,9 +245,26 @@ export function StudyScreen({ documentId }: { documentId: number }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   useEffect(() => { const query = new URLSearchParams(window.location.search).get("query"); if (query) setInput(query); }, []);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const fromLink = Number(params.get("topicId"));
+    if (Number.isInteger(fromLink) && fromLink > 0) setTopicId(fromLink);
+    void listSyllabi().then(async (syllabi) => {
+      const activeSyllabus = syllabi.find((syllabus) => syllabus.active);
+      if (!activeSyllabus) return;
+      const syllabus = await getSyllabus(activeSyllabus.id);
+      const flatten = (nodes: SyllabusNode[]): SyllabusNode[] =>
+        nodes.flatMap((node) => [node, ...flatten(node.children ?? [])]);
+      setTopicOptions(flatten(syllabus.tree));
+    }).catch((reason: unknown) =>
+      setStreamError(reason instanceof Error ? reason.message : "Could not load syllabus topics."),
+    );
+  }, []);
   const [mode, setMode] = useState<ChatOptions["mode"]>("normal");
   const [language, setLanguage] = useState<ChatOptions["language"]>("English");
   const [useWebSearch, setUseWebSearch] = useState(false);
+  const [topicId, setTopicId] = useState<number | undefined>();
+  const [topicOptions, setTopicOptions] = useState<SyllabusNode[]>([]);
   const [request, setRequest] = useState<StreamState | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -463,6 +481,7 @@ export function StudyScreen({ documentId }: { documentId: number }) {
         mode,
         language,
         doc_ids: [documentId],
+        ...(topicId ? { topic_id: topicId } : {}),
         use_web_search: useWebSearch,
       };
       setRequest({
@@ -593,6 +612,20 @@ export function StudyScreen({ documentId }: { documentId: number }) {
               <PrivateBadge document={document} />
               <label className="sr-only" htmlFor="document-switcher">
                 Switch document
+              </label>
+              <label className="text-xs text-muted-foreground">
+                Syllabus topic
+                <select
+                  aria-label="Syllabus topic filter"
+                  value={topicId ?? ""}
+                  onChange={(event) => setTopicId(Number(event.target.value) || undefined)}
+                  className="mt-1 block h-8 w-full rounded border border-border bg-background px-2 text-xs text-foreground"
+                >
+                  <option value="">All notes</option>
+                  {topicOptions.map((topic) => (
+                    <option key={topic.id ?? topic.title} value={topic.id}>{topic.title}</option>
+                  ))}
+                </select>
               </label>
               <select
                 ref={switcherElement}
@@ -997,6 +1030,9 @@ export function StudyScreen({ documentId }: { documentId: number }) {
           </div>
 
           <form onSubmit={submit} className="space-y-2 border-t border-border p-3">
+            {topicId && topicOptions.find((topic) => topic.id === topicId) ? (
+              <Badge className="w-fit">Topic filter: {topicOptions.find((topic) => topic.id === topicId)?.title}</Badge>
+            ) : null}
             <fieldset
               disabled={isStreaming || preparing}
               className="grid grid-cols-2 gap-2 sm:grid-cols-3"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from sqlalchemy import select
@@ -435,6 +435,7 @@ def generate_key_points(
     length: str = "standard",
     scope: str = "document",
     unit: str | None = None,
+    page_numbers: Sequence[int] | None = None,
     progress_callback: Callable[[str, int], None] | None = None,
 ) -> dict[str, Any]:
     """Generate an evidence-checked study sheet, falling back to extractive points."""
@@ -449,10 +450,19 @@ def generate_key_points(
             .order_by(DocumentPage.page_number)
         )
     )
+    if page_numbers is not None:
+        selected_pages = set(page_numbers)
+        pages = [page for page in pages if page.page_number in selected_pages]
+        if not pages:
+            raise ValueError("No mapped note pages are available for this topic.")
     sections = extract_sections(pages)
-    db.close()
     if scope == "unit":
-        needle = (unit or "").strip().casefold()
+        needle = re.sub(
+            r"^(?:unit\s+[ivxlcdm]+|module\s+\d+)\s*[:.)\-–—]\s*",
+            "",
+            (unit or "").strip(),
+            flags=re.IGNORECASE,
+        ).casefold()
         if not needle:
             raise ValueError("Enter a syllabus unit to use unit scope.")
         sections = [

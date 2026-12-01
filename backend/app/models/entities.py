@@ -70,6 +70,15 @@ class User(TimestampMixin, Base):
     )
     show_on_leaderboards: Mapped[bool] = mapped_column(Boolean, default=True)
     local_models_only: Mapped[bool] = mapped_column(Boolean, default=False)
+    active_syllabus_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "syllabi.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_users_active_syllabus_id_syllabi",
+        ),
+        index=True,
+    )
     public_handle_changed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
@@ -385,6 +394,9 @@ class Flashcard(TimestampMixin, Base):
     last_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_chunk_id: Mapped[int | None] = mapped_column(
         ForeignKey("chunks.id", ondelete="SET NULL")
+    )
+    syllabus_topic_id: Mapped[int | None] = mapped_column(
+        ForeignKey("syllabus_topics.id", ondelete="SET NULL"), index=True
     )
     suspended: Mapped[bool] = mapped_column(Boolean, default=False)
     review_logs: Mapped[list["FlashcardReviewLog"]] = relationship(

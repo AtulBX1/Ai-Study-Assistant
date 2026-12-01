@@ -131,6 +131,7 @@ def _run_key_points(
     length: str,
     scope: str,
     unit: str | None,
+    page_numbers: list[int] | None,
 ) -> None:
     from app.services.feature_ai import feature_provider
     from app.services.study.key_points import generate_key_points, study_sheet_markdown
@@ -162,6 +163,7 @@ def _run_key_points(
             length=length,
             scope=scope,
             unit=unit,
+            page_numbers=page_numbers,
             progress_callback=update_progress,
         )
         record = DocumentSummary(
@@ -179,6 +181,7 @@ def _run_key_points(
                 "length": length,
                 "scope": scope,
                 "unit": unit,
+                "pages": page_numbers,
             },
         )
         db.add(record)
@@ -190,6 +193,7 @@ def _run_key_points(
             "length": length,
             "scope": scope,
             "unit": unit,
+            "pages": page_numbers,
         }
         db.commit()
         db.refresh(record)
@@ -213,7 +217,12 @@ def _run_key_points(
 
 
 def _matches_key_points_request(
-    record: DocumentSummary, *, length: str, scope: str, unit: str | None
+    record: DocumentSummary,
+    *,
+    length: str,
+    scope: str,
+    unit: str | None,
+    page_numbers: list[int] | None,
 ) -> bool:
     metadata = record.generation_metadata
     if not isinstance(metadata, dict):
@@ -223,11 +232,26 @@ def _matches_key_points_request(
         metadata.get("length") == length
         and metadata.get("scope") == scope
         and metadata.get("unit") == unit
+        and metadata.get("pages") == page_numbers
         and isinstance(payload, dict)
         and payload.get("length") == length
         and isinstance(payload.get("must_know"), list)
         and isinstance(payload.get("word_count"), int)
     )
+
+
+def _key_point_page_numbers(value: str | None) -> list[int] | None:
+    if not value:
+        return None
+    try:
+        pages = sorted({int(item.strip()) for item in value.split(",")})
+    except ValueError as exc:
+        raise HTTPException(
+            422, "pages must be a comma-separated list of page numbers."
+        ) from exc
+    if not pages or pages[0] < 1 or len(pages) > 200:
+        raise HTTPException(422, "pages must contain 1 to 200 positive page numbers.")
+    return pages
 
 
 @router.post("/{document_id}/key-points", status_code=202)
@@ -240,10 +264,12 @@ def start_key_points(
     length: str = Query("standard", pattern="^(short|standard|detailed)$"),
     scope: str = Query("document", pattern="^(document|unit)$"),
     unit: str | None = None,
+    pages: str | None = Query(default=None, max_length=4000),
     regenerate: bool = False,
 ):
     """Queue or return a cached, grounded study sheet."""
     document = _owned_document(db, document_id, user.id)
+    page_numbers = _key_point_page_numbers(pages)
     if not regenerate:
         cached_items = db.scalars(
             select(DocumentSummary)
@@ -261,7 +287,11 @@ def start_key_points(
                 item
                 for item in cached_items
                 if _matches_key_points_request(
-                    item, length=length, scope=scope, unit=normalized_unit
+                    item,
+                    length=length,
+                    scope=scope,
+                    unit=normalized_unit,
+                    page_numbers=page_numbers,
                 )
             ),
             None,
@@ -296,6 +326,7 @@ def start_key_points(
         length,
         scope,
         unit.strip() if unit and scope == "unit" else None,
+        page_numbers,
     )
     return {"job_id": job_id, "status": "queued", "progress": 0, "stage": "Queued"}
 
@@ -310,9 +341,11 @@ def get_key_points(
     length: str = Query("standard", pattern="^(short|standard|detailed)$"),
     scope: str = Query("document", pattern="^(document|unit)$"),
     unit: str | None = None,
+    pages: str | None = Query(default=None, max_length=4000),
 ):
     """Read the matching study sheet or report job progress."""
     _owned_document(db, document_id, user.id)
+    page_numbers = _key_point_page_numbers(pages)
     if job_id:
         with _key_point_lock:
             return _key_point_jobs.get(job_id, {"status": "missing", "progress": 0})
@@ -332,7 +365,11 @@ def get_key_points(
             item
             for item in cached_items
             if _matches_key_points_request(
-                item, length=length, scope=scope, unit=normalized_unit
+                item,
+                length=length,
+                scope=scope,
+                unit=normalized_unit,
+                page_numbers=page_numbers,
             )
         ),
         None,

@@ -636,7 +636,7 @@ def test_current_migration_is_the_single_head_and_upgrades_empty_database(
 
     try:
         assert ScriptDirectory.from_config(alembic_config).get_heads() == [
-            "17_schema_drift_repair"
+            "18_active_syllabus_topics"
         ]
         command.upgrade(alembic_config, "head")
         engine = create_engine(f"sqlite:///{database_path.as_posix()}")

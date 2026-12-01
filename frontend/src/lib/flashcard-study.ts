@@ -15,6 +15,7 @@ export type Flashcard = {
   interval: number;
   repetitions: number;
   suspended: boolean;
+  syllabusTopicId?: number | null;
 };
 
 export type FlashcardDeckStats = {
@@ -52,6 +53,31 @@ function cardFrom(value: unknown): Flashcard {
     interval: typeof value.interval === "number" ? value.interval : 0,
     repetitions: typeof value.repetitions === "number" ? value.repetitions : 0,
     suspended: value.suspended === true,
+    syllabusTopicId: typeof value.syllabus_topic_id === "number" ? value.syllabus_topic_id : null,
+  };
+}
+
+export async function generateSyllabusFlashcards(
+  syllabusId: number,
+  topicId: number,
+  count = 30,
+): Promise<{ created: number; requested: number }> {
+  const client = apiClient as unknown as {
+    POST: (
+      path: string,
+      options: { params: { path: { syllabus_id: number; topic_id: number }; query: { count: number } } },
+    ) => Promise<Parameters<typeof unwrapApiResult>[0]>;
+  };
+  const value: unknown = unwrapApiResult(await client.POST(
+    "/study/syllabi/{syllabus_id}/topics/{topic_id}/flashcards/generate",
+    { params: { path: { syllabus_id: syllabusId, topic_id: topicId }, query: { count } } },
+  ));
+  if (!isRecord(value) || typeof value.created !== "number") {
+    throw new Error("The syllabus flashcard response was invalid.");
+  }
+  return {
+    created: value.created,
+    requested: typeof value.requested === "number" ? value.requested : count,
   };
 }
 

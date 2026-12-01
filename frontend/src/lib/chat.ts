@@ -1,7 +1,9 @@
 import { apiClient, unwrapApiResult } from "@/lib/api";
 import type { components } from "@/lib/api/schema";
 
-export type ChatOptions = components["schemas"]["PostMessageRequest"];
+export type ChatOptions = components["schemas"]["PostMessageRequest"] & {
+  topic_id?: number | null;
+};
 
 export type ChatSession = {
   id: number;

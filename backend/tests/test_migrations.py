@@ -137,7 +137,7 @@ def test_schema_drift_migration_skips_existing_local_models_only(
         columns = {column["name"] for column in inspect(engine).get_columns("users")}
         assert "local_models_only" in columns
         assert (
-            "17_schema_drift_repair"
+            "18_active_syllabus_topics"
             == engine.connect()
             .execute(text("SELECT version_num FROM alembic_version"))
             .scalar_one()

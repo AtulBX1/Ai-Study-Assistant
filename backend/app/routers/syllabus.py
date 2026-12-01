@@ -1,10 +1,11 @@
 """Owner-private syllabus CRUD, mapping, and coverage endpoints."""
 
+import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -23,9 +24,19 @@ from app.models import (
     User,
 )
 from app.services.embeddings import EmbeddingService, get_embedding_service
-from app.services.syllabus import coverage, parse_syllabus, remap_syllabus, save_tree
+from app.services.syllabus import (
+    coverage,
+    descendant_topic_ids,
+    parse_syllabus,
+    remap_syllabus,
+    remap_syllabus_background,
+    save_tree,
+    syllabus_note_document_ids,
+)
 from app.services.syllabus.questions import important_questions
 from app.services.web_search import web_study_items
+
+logger = logging.getLogger(__name__)
 
 
 def remap_now(db: Session, item: Syllabus) -> None:
@@ -50,6 +61,7 @@ class SyllabusCreate(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     text: str | None = None
     document_id: int | None = None
+    note_document_ids: list[int] = Field(default_factory=list, max_length=50)
     use_web_search: bool = False
 
 
@@ -81,6 +93,14 @@ class ManualMap(BaseModel):
 
 class QuestionBatchRequest(BaseModel):
     suggest_likely: bool = False
+
+
+class ActiveSyllabusRequest(BaseModel):
+    syllabus_id: int | None = None
+
+
+class NotesBindingRequest(BaseModel):
+    document_ids: list[int] = Field(max_length=50)
 
 
 def owned(db: Session, syllabus_id: int, owner_id: int) -> Syllabus:
@@ -136,7 +156,10 @@ def preview(request: PreviewRequest, user: AuthenticatedUser) -> dict:
 
 @router.post("")
 def create(
-    request: SyllabusCreate, db: DatabaseSession, user: AuthenticatedUser
+    request: SyllabusCreate,
+    db: DatabaseSession,
+    user: AuthenticatedUser,
+    background_tasks: BackgroundTasks,
 ) -> dict:
     if (request.text is None) == (request.document_id is None):
         raise HTTPException(422, "Provide exactly one of text or document_id.")
@@ -159,6 +182,23 @@ def create(
                 .order_by(DocumentPage.page_number)
             )
         )
+    note_document_ids = list(dict.fromkeys(request.note_document_ids))
+    if document is not None:
+        note_document_ids = list(dict.fromkeys([document.id, *note_document_ids]))
+    if note_document_ids:
+        owned_ids = set(
+            db.scalars(
+                select(Document.id).where(
+                    Document.id.in_(note_document_ids),
+                    Document.owner_id == user.id,
+                    Document.status.in_(("queued", "processing", "ready")),
+                )
+            )
+        )
+        if owned_ids != set(note_document_ids):
+            raise HTTPException(
+                404, "One or more note documents are not available or owned."
+            )
     syllabus = Syllabus(owner_id=user.id, title=request.title)
     web_sources: list[dict[str, str]] = []
     web_notice = None
@@ -178,18 +218,27 @@ def create(
 
             web_sources, web_notice = search_web(request.title)
     syllabus.web_sources = {
+        "note_document_ids": note_document_ids,
         "your_notes": (
-            [{"document_id": document.id, "document_title": document.title}]
-            if document
-            else [{"label": "Provided syllabus text"}]
+            [
+                {"document_id": doc.id, "document_title": doc.title}
+                for doc in db.scalars(
+                    select(Document).where(Document.id.in_(note_document_ids))
+                )
+            ]
+            if note_document_ids
+            else [{"label": "No document source attached"}]
         ),
         "web": web_sources,
     }
     db.add(syllabus)
     db.flush()
     save_tree(db, syllabus, parse_syllabus(text or ""))
-    remap_now(db, syllabus)
+    if user.active_syllabus_id is None:
+        user.active_syllabus_id = syllabus.id
     db.commit()
+    if note_document_ids:
+        background_tasks.add_task(remap_syllabus_background, syllabus.id, user.id)
     return {
         "id": syllabus.id,
         "title": syllabus.title,
@@ -215,11 +264,40 @@ def create(
 @router.get("")
 def list_syllabi(db: DatabaseSession, user: AuthenticatedUser) -> list[dict]:
     return [
-        {"id": item.id, "title": item.title}
+        {
+            "id": item.id,
+            "title": item.title,
+            "active": item.id == user.active_syllabus_id,
+        }
         for item in db.scalars(
             select(Syllabus).where(Syllabus.owner_id == user.id).order_by(Syllabus.id)
         )
     ]
+
+
+@router.get("/active")
+def get_active_syllabus(db: DatabaseSession, user: AuthenticatedUser) -> dict:
+    if user.active_syllabus_id is None:
+        return {"id": None, "title": None, "tree": []}
+    item = owned(db, user.active_syllabus_id, user.id)
+    return {"id": item.id, "title": item.title, "tree": tree(db, item)}
+
+
+@router.put("/active")
+def set_active_syllabus(
+    request: ActiveSyllabusRequest, db: DatabaseSession, user: AuthenticatedUser
+) -> dict:
+    if request.syllabus_id is not None:
+        item = db.scalar(
+            select(Syllabus).where(
+                Syllabus.id == request.syllabus_id, Syllabus.owner_id == user.id
+            )
+        )
+        if item is None:
+            raise HTTPException(404, "Syllabus not found.")
+    user.active_syllabus_id = request.syllabus_id
+    db.commit()
+    return get_active_syllabus(db, user)
 
 
 @router.get("/{syllabus_id}")
@@ -228,13 +306,66 @@ def get(syllabus_id: int, db: DatabaseSession, user: AuthenticatedUser) -> dict:
     return {
         "id": item.id,
         "title": item.title,
+        "active": item.id == user.active_syllabus_id,
         "tree": tree(db, item),
         "sources": {
-            "your_notes": (item.web_sources or {}).get("your_notes", []),
+            "your_notes": (item.web_sources or {}).get(
+                "your_notes", [{"label": "No document source attached"}]
+            ),
             "web": (item.web_sources or {}).get("web", []),
         },
         "web_items": web_study_items((item.web_sources or {}).get("web", [])),
     }
+
+
+@router.put("/{syllabus_id}/notes")
+def set_note_documents(
+    syllabus_id: int,
+    request: NotesBindingRequest,
+    db: DatabaseSession,
+    user: AuthenticatedUser,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    item = owned(db, syllabus_id, user.id)
+    document_ids = list(dict.fromkeys(request.document_ids))
+    documents = list(
+        db.scalars(
+            select(Document).where(
+                Document.id.in_(document_ids),
+                Document.owner_id == user.id,
+                Document.status.in_(("queued", "processing", "ready")),
+            )
+        )
+    )
+    if len(documents) != len(document_ids):
+        raise HTTPException(
+            404, "One or more note documents are not available or owned."
+        )
+    previous_ids = set(syllabus_note_document_ids(item))
+    sources = dict(item.web_sources or {})
+    sources["note_document_ids"] = document_ids
+    sources["your_notes"] = (
+        [{"document_id": doc.id, "document_title": doc.title} for doc in documents]
+        if documents
+        else [{"label": "No document source attached"}]
+    )
+    item.web_sources = sources
+    removed_ids = previous_ids - set(document_ids)
+    if removed_ids:
+        db.execute(
+            delete(ChunkTopic).where(
+                ChunkTopic.source == "manual",
+                ChunkTopic.chunk_id.in_(
+                    select(Chunk.id).where(Chunk.doc_id.in_(removed_ids))
+                ),
+                ChunkTopic.topic_id.in_(
+                    select(SyllabusTopic.id).where(SyllabusTopic.syllabus_id == item.id)
+                ),
+            )
+        )
+    db.commit()
+    background_tasks.add_task(remap_syllabus_background, item.id, user.id)
+    return {"document_ids": document_ids, "sources": sources["your_notes"]}
 
 
 @router.patch("/{syllabus_id}")
@@ -252,7 +383,11 @@ def rename(
 
 @router.post("/{syllabus_id}/topics", status_code=201)
 def add_topic(
-    syllabus_id: int, request: TopicCreate, db: DatabaseSession, user: AuthenticatedUser
+    syllabus_id: int,
+    request: TopicCreate,
+    db: DatabaseSession,
+    user: AuthenticatedUser,
+    background_tasks: BackgroundTasks,
 ) -> dict:
     item = owned(db, syllabus_id, user.id)
     if (
@@ -269,8 +404,8 @@ def add_topic(
     topic = SyllabusTopic(syllabus_id=item.id, **request.model_dump())
     db.add(topic)
     db.flush()
-    remap_now(db, item)
     db.commit()
+    background_tasks.add_task(remap_syllabus_background, item.id, user.id)
     return {"id": topic.id, "title": topic.title}
 
 
@@ -281,6 +416,7 @@ def edit_topic(
     request: TopicEdit,
     db: DatabaseSession,
     user: AuthenticatedUser,
+    background_tasks: BackgroundTasks,
 ) -> dict:
     item = owned(db, syllabus_id, user.id)
     topic = db.scalar(
@@ -305,14 +441,18 @@ def edit_topic(
         raise HTTPException(404, "Parent topic not found.")
     for key, value in values.items():
         setattr(topic, key, value)
-    remap_now(db, item)
     db.commit()
+    background_tasks.add_task(remap_syllabus_background, item.id, user.id)
     return {"id": topic.id, "title": topic.title, "order": topic.order}
 
 
 @router.delete("/{syllabus_id}/topics/{topic_id}", status_code=204)
 def delete_topic(
-    syllabus_id: int, topic_id: int, db: DatabaseSession, user: AuthenticatedUser
+    syllabus_id: int,
+    topic_id: int,
+    db: DatabaseSession,
+    user: AuthenticatedUser,
+    background_tasks: BackgroundTasks,
 ):
     item = owned(db, syllabus_id, user.id)
     topic = db.scalar(
@@ -323,14 +463,16 @@ def delete_topic(
     if topic is None:
         raise HTTPException(404, "Topic not found.")
     db.delete(topic)
-    db.flush()
-    remap_now(db, item)
     db.commit()
+    background_tasks.add_task(remap_syllabus_background, item.id, user.id)
 
 
 @router.delete("/{syllabus_id}", status_code=204)
 def delete_syllabus(syllabus_id: int, db: DatabaseSession, user: AuthenticatedUser):
-    db.delete(owned(db, syllabus_id, user.id))
+    item = owned(db, syllabus_id, user.id)
+    db.delete(item)
+    if user.active_syllabus_id == item.id:
+        user.active_syllabus_id = None
     db.commit()
 
 
@@ -343,7 +485,12 @@ def remap(
 ) -> dict:
     item = owned(db, syllabus_id, user.id)
     count = remap_syllabus(
-        db, item, user.id, embedder, get_settings().syllabus_mapping_threshold
+        db,
+        item,
+        user.id,
+        embedder,
+        get_settings().syllabus_mapping_threshold,
+        document_ids=syllabus_note_document_ids(item),
     )
     db.commit()
     return {"mapped": count}
@@ -373,20 +520,42 @@ def topic_important_questions(
     )
     if topic is None:
         raise HTTPException(404, "Topic not found.")
+    topic_ids = descendant_topic_ids(db, item.id, [topic.id])
+    note_document_ids = syllabus_note_document_ids(item)
     mapped = list(
         db.execute(
             select(ChunkTopic, Chunk)
             .join(Chunk, ChunkTopic.chunk_id == Chunk.id)
             .join(Document, Chunk.doc_id == Document.id)
             .where(
-                ChunkTopic.topic_id == topic.id,
+                ChunkTopic.topic_id.in_(topic_ids),
+                Chunk.doc_id.in_(note_document_ids) if note_document_ids else False,
                 Document.owner_id == user.id,
                 Document.status == "ready",
             )
             .order_by(Chunk.id)
         )
     )
-    return important_questions(topic, mapped, suggest_likely=request.suggest_likely)
+    if not mapped:
+        return important_questions(topic, [], suggest_likely=request.suggest_likely)
+    local_only = user.local_models_only or any(
+        chunk.doc_id
+        for _, chunk in mapped
+        if db.scalar(select(Document.is_private).where(Document.id == chunk.doc_id))
+    )
+    try:
+        from app.services.feature_ai import feature_provider
+
+        provider = feature_provider("syllabus", local_only=local_only)
+    except Exception:
+        logger.exception("Could not initialize the syllabus question provider")
+        provider = None
+    return important_questions(
+        topic,
+        mapped,
+        suggest_likely=request.suggest_likely,
+        provider=provider,
+    )
 
 
 @router.get("/{syllabus_id}/analytics")
@@ -413,12 +582,17 @@ def syllabus_analytics(
             AttemptAnswer.is_correct.is_not(None),
         )
     ).all()
-    by_topic: dict[int, list[bool]] = {}
+    answers_by_topic: dict[int, list[bool]] = {}
     for topic_id, correct in answers:
-        by_topic.setdefault(topic_id, []).append(bool(correct))
+        answers_by_topic.setdefault(topic_id, []).append(bool(correct))
     stats = []
     for topic in topics:
-        results = by_topic.get(topic.id, [])
+        topic_ids = descendant_topic_ids(db, item.id, [topic.id])
+        results = [
+            result
+            for descendant_id in topic_ids
+            for result in answers_by_topic.get(descendant_id, [])
+        ]
         correct = sum(results)
         accuracy = correct / len(results) if results else None
         stats.append(
@@ -463,11 +637,15 @@ def attach_pages(
     )
     doc = db.scalar(
         select(Document).where(
-            Document.id == request.document_id, Document.owner_id == user.id
+            Document.id == request.document_id,
+            Document.owner_id == user.id,
+            Document.status == "ready",
         )
     )
     if topic is None or doc is None:
-        raise HTTPException(404, "Topic or document not found.")
+        raise HTTPException(404, "Topic or ready document not found.")
+    if doc.id not in syllabus_note_document_ids(item):
+        raise HTTPException(422, "Select this document as syllabus notes first.")
     if request.page_end < request.page_start:
         raise HTTPException(422, "page_end must be at least page_start.")
     chunks = list(
@@ -484,6 +662,7 @@ def attach_pages(
             select(ChunkTopic).where(
                 ChunkTopic.chunk_id == chunk.id,
                 ChunkTopic.source == "auto",
+                ChunkTopic.topic_id == topic.id,
             )
         ):
             db.delete(automatic)

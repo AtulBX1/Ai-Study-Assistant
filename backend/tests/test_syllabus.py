@@ -11,6 +11,7 @@ from app.models import (
     SyllabusTopic,
     User,
 )
+from app.services.study.flashcards import generate_syllabus_flashcards
 from app.services.syllabus import coverage, parse_syllabus, remap_syllabus
 
 
@@ -32,18 +33,22 @@ def test_parse_nested_numbering_bullets_and_comma_subtopics():
         """Unit I: Mathematics
 1. Calculus, limits; derivatives
 1.1 Differential calculus
-- Chain rule
+  - Chain rule
 2. Algebra
 """
     )
-    assert parsed[0]["title"] == "Mathematics"
+    assert parsed[0]["title"] == "Unit I: Mathematics"
     assert parsed[0]["children"][0]["title"] == "Calculus"
-    assert parsed[0]["children"][0]["sub_topics"] == ["limits", "derivatives"]
     assert parsed[0]["children"][0]["children"][0]["title"] == "Differential calculus"
     assert (
         parsed[0]["children"][0]["children"][0]["children"][0]["title"] == "Chain rule"
     )
-    assert parsed[0]["children"][1]["title"] == "Algebra"
+    assert [node["title"] for node in parsed[0]["children"]] == [
+        "Calculus",
+        "limits",
+        "derivatives",
+        "Algebra",
+    ]
 
 
 def test_obvious_chunk_mapping_and_unmatched_coverage(db_session):
@@ -51,9 +56,12 @@ def test_obvious_chunk_mapping_and_unmatched_coverage(db_session):
     db_session.add(user)
     db_session.flush()
     doc = Document(owner_id=user.id, title="notes.pdf", status="ready")
-    syllabus = Syllabus(owner_id=user.id, title="Course")
+    syllabus = Syllabus(
+        owner_id=user.id, title="Course", web_sources={"note_document_ids": []}
+    )
     db_session.add_all([doc, syllabus])
     db_session.flush()
+    syllabus.web_sources = {"note_document_ids": [doc.id]}
     calculus = SyllabusTopic(
         syllabus_id=syllabus.id, title="Calculus", keywords=["derivative"]
     )
@@ -77,7 +85,10 @@ def test_obvious_chunk_mapping_and_unmatched_coverage(db_session):
     ]
     result = coverage(db_session, syllabus.id)
     assert result["topics"][0]["chunks"] == 1
-    assert result["topics"][1]["status"] == "no material"
+    assert result["topics"][0]["pages_by_document"] == [
+        {"document_id": doc.id, "pages": [1]}
+    ]
+    assert result["topics"][1]["status"] == "no notes"
 
 
 def test_manual_mapping_survives_auto_remap(db_session):
@@ -88,6 +99,7 @@ def test_manual_mapping_survives_auto_remap(db_session):
     syllabus = Syllabus(owner_id=user.id, title="Private")
     db_session.add_all([doc, syllabus])
     db_session.flush()
+    syllabus.web_sources = {"note_document_ids": [doc.id]}
     topic = SyllabusTopic(syllabus_id=syllabus.id, title="Organic chemistry")
     db_session.add(topic)
     db_session.flush()
@@ -115,6 +127,57 @@ def test_manual_mapping_survives_auto_remap(db_session):
     assert db_session.get(ChunkTopic, manual.id) is not None
 
 
+def test_syllabus_flashcards_keep_descendant_topic_and_exact_evidence(db_session):
+    user = User(email="cards@test.local", full_name="Cards", password_hash="hash")
+    db_session.add(user)
+    db_session.flush()
+    document = Document(owner_id=user.id, title="notes.pdf", status="ready")
+    syllabus = Syllabus(owner_id=user.id, title="Course")
+    db_session.add_all([document, syllabus])
+    db_session.flush()
+    syllabus.web_sources = {"note_document_ids": [document.id]}
+    unit = SyllabusTopic(syllabus_id=syllabus.id, title="Unit I")
+    db_session.add(unit)
+    db_session.flush()
+    topic = SyllabusTopic(
+        syllabus_id=syllabus.id, parent_id=unit.id, title="Text processing"
+    )
+    chunk = Chunk(
+        doc_id=document.id,
+        page=2,
+        page_start=2,
+        page_end=2,
+        text="Text processing converts raw language into a structured representation.",
+        token_count=9,
+    )
+    db_session.add_all([topic, chunk])
+    db_session.flush()
+    db_session.add(
+        ChunkTopic(
+            chunk_id=chunk.id,
+            topic_id=topic.id,
+            source="manual",
+            score=1,
+            page_start=2,
+            page_end=2,
+        )
+    )
+    db_session.flush()
+
+    cards, report = generate_syllabus_flashcards(
+        db_session,
+        syllabus=syllabus,
+        topic_ids=[unit.id, topic.id],
+        owner_id=user.id,
+        count=5,
+    )
+
+    assert report["created"] == 1
+    assert cards[0].syllabus_topic_id == topic.id
+    assert cards[0].evidence_sentence == chunk.text
+    assert cards[0].source_page == 2
+
+
 def test_syllabus_owner_isolation(client, db_session):
     owner = User(email="owner@test.local", full_name="Owner", password_hash="hash")
     other = User(email="other@test.local", full_name="Other", password_hash="hash")
@@ -130,6 +193,44 @@ def test_syllabus_owner_isolation(client, db_session):
         headers={"Authorization": f"Bearer {access_token_for(other.id)}"},
     )
     assert response.status_code == 404
+
+
+def test_syllabus_create_sets_active_and_binds_owned_note_documents(
+    client, db_session, monkeypatch
+):
+    owner = User(
+        email="active-syllabus@test.local",
+        full_name="Owner",
+        password_hash="hash",
+    )
+    db_session.add(owner)
+    db_session.flush()
+    document = Document(owner_id=owner.id, title="notes.pdf", status="queued")
+    db_session.add(document)
+    db_session.commit()
+    monkeypatch.setattr(
+        "app.routers.syllabus.remap_syllabus_background", lambda *_args: None
+    )
+
+    response = client.post(
+        "/syllabi",
+        headers={"Authorization": f"Bearer {access_token_for(owner.id)}"},
+        json={
+            "title": "NLP",
+            "text": "Unit I: Text processing\nTokenization, TF-IDF",
+            "note_document_ids": [document.id],
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    syllabus_id = response.json()["id"]
+    active = client.get(
+        "/syllabi/active",
+        headers={"Authorization": f"Bearer {access_token_for(owner.id)}"},
+    )
+    assert active.json()["id"] == syllabus_id
+    assert len(active.json()["tree"]) == 1
+    assert response.json()["sources"]["your_notes"][0]["document_title"] == "notes.pdf"
 
 
 def test_private_syllabus_opt_in_never_triggers_web_search(

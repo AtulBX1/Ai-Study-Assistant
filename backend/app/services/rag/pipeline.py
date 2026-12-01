@@ -175,10 +175,17 @@ class RAGChatPipeline:
         query: str,
         doc_ids: Sequence[int] | None = None,
         top_k: int = 5,
+        allowed_chunk_ids: Sequence[int] | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Retrieve top chunks via Hybrid retrieval and Cross-Encoder reranking."""
         if self.context_retriever is not None:
-            return self.context_retriever(db, user_id, query, doc_ids, top_k)
+            results, has_private = self.context_retriever(
+                db, user_id, query, doc_ids, top_k
+            )
+            if allowed_chunk_ids is not None:
+                allowed = set(allowed_chunk_ids)
+                results = [item for item in results if item["chunk_id"] in allowed]
+            return results, has_private
 
         doc_query = select(Document).where(Document.owner_id == user_id)
         if doc_ids:
@@ -195,6 +202,9 @@ class RAGChatPipeline:
                 .order_by(Chunk.doc_id, Chunk.chunk_index)
             )
         )
+        if allowed_chunk_ids is not None:
+            allowed = set(allowed_chunk_ids)
+            chunks = [chunk for chunk in chunks if chunk.id in allowed]
         if not chunks:
             return [], False
 
@@ -372,6 +382,8 @@ class RAGChatPipeline:
         language: str = "English",
         doc_ids: list[int] | None = None,
         use_web_search: bool = False,
+        allowed_chunk_ids: list[int] | None = None,
+        topic_context: str | None = None,
     ) -> Iterator[str]:
         """Execute chat pipeline and stream Server-Sent Events (SSE)."""
         start_time = time.perf_counter()
@@ -393,7 +405,7 @@ class RAGChatPipeline:
 
         # 3. Hybrid retrieval + rerank
         chunks, has_private_doc = self.retrieve_context(
-            db, user_id, search_query, doc_ids
+            db, user_id, search_query, doc_ids, allowed_chunk_ids=allowed_chunk_ids
         )
         web_results: list[dict[str, str]] = []
         web_notice = None
@@ -405,6 +417,7 @@ class RAGChatPipeline:
         local_only = bool(requester and requester.local_models_only)
         if (
             use_web_search
+            and topic_context is None
             and not has_private_doc
             and not scope_has_private
             and not local_only
@@ -412,6 +425,10 @@ class RAGChatPipeline:
             from app.services.web_search import search_web
 
             web_results, web_notice = search_web(search_query, self.settings)
+        elif use_web_search and topic_context is not None:
+            web_notice = (
+                "Topic-filtered chat uses only notes mapped to the selected topic."
+            )
         elif use_web_search and local_only:
             web_notice = (
                 "Web search is unavailable in local-only mode; "
@@ -553,6 +570,11 @@ class RAGChatPipeline:
             if web_results
             else build_system_prompt(mode, language)
         )
+        if topic_context:
+            system_prompt += (
+                f"\nThe selected syllabus topic is: {topic_context}. "
+                "Answer only from retrieved notes mapped to this topic."
+            )
         context_block = (
             build_grounded_context(chunks, web_results)
             if web_results
