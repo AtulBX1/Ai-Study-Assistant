@@ -446,6 +446,7 @@ def create_quiz(
     db.close()
     offline = ClassicEngine()
     generated_engines: set[str] = set()
+    provider_failure_message: str | None = None
 
     def reject(reason: str, kind: str, count: int = 1) -> None:
         rejects[reason] += count
@@ -458,7 +459,7 @@ def create_quiz(
         *,
         engine_label: str,
     ) -> None:
-        nonlocal attempted, ai_engine, fallback_reason
+        nonlocal attempted, ai_engine, fallback_reason, provider_failure_message
         mapped_ids = mapped_topic_ids_by_chunk.get(chunk.id, [])
         topic = (
             scoped_topic_names[mapped_ids[0]]
@@ -478,6 +479,11 @@ def create_quiz(
         cycle = _type_cycle(remaining)
         if not cycle:
             return
+        provider = getattr(engine, "provider", None) if engine_label == "ai" else None
+        provider_history = getattr(provider, "history", [])
+        history_start = (
+            len(provider_history) if isinstance(provider_history, list) else 0
+        )
         try:
             generated = engine.generate(
                 generation_chunk,
@@ -505,6 +511,42 @@ def create_quiz(
             ValueError,
             OSError,
         ) as error:
+            recent_history = getattr(provider, "history", [])
+            recent_errors = (
+                recent_history[history_start:]
+                if isinstance(recent_history, list)
+                else []
+            )
+            provider_error = next(
+                (
+                    entry.get("message")
+                    for entry in reversed(recent_errors)
+                    if isinstance(entry, dict)
+                    and isinstance(entry.get("message"), str)
+                    and entry["message"].strip()
+                ),
+                None,
+            )
+            skipped_providers = getattr(provider, "skipped", [])
+            if (
+                provider_error is None
+                and not recent_errors
+                and isinstance(skipped_providers, list)
+                and any(
+                    isinstance(entry, dict) and entry.get("reason") == "cooldown"
+                    for entry in skipped_providers
+                )
+                and getattr(provider, "last_error_type", "") == "RateLimitError"
+            ):
+                last_error_message = getattr(provider, "last_error_message", "")
+                if isinstance(last_error_message, str) and last_error_message.strip():
+                    provider_error = last_error_message
+            if provider_error is None and isinstance(
+                error, (ProviderError, ProviderUnavailableError, RateLimitError)
+            ):
+                provider_error = str(error)
+            if provider_error:
+                provider_failure_message = " ".join(provider_error.split())[:500]
             reason = (
                 "ai_rate_limited"
                 if isinstance(error, RateLimitError)
@@ -514,7 +556,7 @@ def create_quiz(
             for kind, quota in remaining.items():
                 if quota:
                     rejects_by_type[kind][reason] += 1
-            if request.engine == "ai":
+            if request.engine == "ai" and provider_failure_message is None:
                 status = 429 if isinstance(error, RateLimitError) else 502
                 raise HTTPException(
                     status_code=status,
@@ -599,7 +641,10 @@ def create_quiz(
         if not any(remaining.values()):
             break
 
-    if request.engine in {"offline", "auto"} and any(remaining.values()):
+    if (
+        request.engine in {"offline", "auto"}
+        or (request.engine == "ai" and fallback_reason is not None)
+    ) and any(remaining.values()):
         if ai_engine is not None and request.engine == "auto":
             fallback_reason = fallback_reason or "offline_top_up"
         for chunk in chunks:
@@ -642,6 +687,11 @@ def create_quiz(
         "requested_engine": request.engine,
         "engines_used": sorted(generated_engines),
         "fallback_reason": fallback_reason,
+        **(
+            {"provider_error": provider_failure_message}
+            if provider_failure_message
+            else {}
+        ),
         "difficulty_mix": dict(Counter(q.difficulty.value for q in accepted)),
         "by_type": report_by_type,
         "sources": {

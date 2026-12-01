@@ -297,6 +297,8 @@ export function reportSummary(
   const rejected = isRecord(report.rejected) ? report.rejected : null;
   const fallbackReason =
     typeof report.fallback_reason === "string" ? report.fallback_reason : null;
+  const providerError =
+    typeof report.provider_error === "string" ? report.provider_error.trim() : "";
   const requested = typeof report.requested_engine === "string"
     ? report.requested_engine
     : null;
@@ -306,6 +308,15 @@ export function reportSummary(
         0,
       )
     : 0;
+  if (providerError) {
+    const detail = providerError.replace(/[.?!\s]+$/g, "");
+    const count = actualCount ?? accepted ?? 0;
+    const generated =
+      requestedCount === undefined
+        ? ` Generated ${count} question${count === 1 ? "" : "s"}.`
+        : ` Generated ${count} of ${requestedCount} questions.`;
+    return `Quiz provider: ${detail}. Offline fallback used.${generated}`;
+  }
   if (accepted === null) return fallbackReason;
   if (fallbackReason) {
     const reason =

@@ -4,7 +4,9 @@ from types import SimpleNamespace
 
 from app.models import Chunk, Document, Question, Quiz, User
 from app.routers import quizzes
+from app.services.quiz.generation import StructuredOutputError
 from app.services.quiz.schemas import QuizQuestion
+from app.services.rag.providers import ProviderUnavailableError
 from tests.conftest import access_token_for
 
 
@@ -539,6 +541,147 @@ def test_ai_only_non_private_does_not_fall_back_offline(
     question = db_session.query(Question).filter_by(quiz_id=response.json()["id"]).one()
     assert question.engine == "ai"
     assert question.options["provider"] == "fake-provider"
+
+
+def test_ai_provider_failure_falls_back_offline_and_reports_exact_reason(
+    client, db_session, monkeypatch
+):
+    user = _user(db_session, "quiz-ai-provider-failure@example.test")
+    document = Document(owner_id=user.id, title="NLP notes", status="ready")
+    db_session.add(document)
+    db_session.flush()
+    chunk = Chunk(
+        doc_id=document.id,
+        page=1,
+        page_start=1,
+        page_end=1,
+        text="Python language supports indentation in its standard code syntax.",
+        token_count=10,
+        chunk_index=0,
+    )
+    db_session.add(chunk)
+    db_session.commit()
+    offline_question = _source_question(
+        chunk,
+        answer="Python language",
+        evidence="Python language supports indentation in its standard code syntax.",
+        question="Which language supports indentation in its standard code syntax?",
+    )
+    calls = []
+
+    class FakeProvider:
+        history = []
+
+    class FailedAI:
+        def __init__(self, provider):
+            self.provider = provider
+
+        def generate(self, *_args, **_kwargs):
+            calls.append("ai")
+            self.provider.history.append(
+                {"provider": "gemini", "message": "Gemini server error: 503"}
+            )
+            raise StructuredOutputError("Invalid provider output.", parse_failures=1)
+
+    class FakeOffline:
+        qa_model = staticmethod(lambda *_: "Python language")
+
+        def generate(self, *_args, **_kwargs):
+            calls.append("offline")
+            return [offline_question]
+
+    monkeypatch.setattr(quizzes, "_provider", lambda: FakeProvider())
+    monkeypatch.setattr(quizzes, "LLMEngine", FailedAI)
+    monkeypatch.setattr(quizzes, "ClassicEngine", FakeOffline)
+    monkeypatch.setattr(quizzes, "embedding_similarity", lambda *_args: 0.0)
+
+    response = client.post(
+        "/quizzes",
+        headers=_headers(user),
+        json={
+            "document_ids": [document.id],
+            "engine": "ai",
+            "question_types": ["short_answer"],
+            "count": 1,
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["report"]["provider_error"] == "Gemini server error: 503"
+    assert result["report"]["fallback_reason"] == "ai_generation_failed"
+    assert result["report"]["by_type"]["short_answer"]["produced"] == 1
+    assert calls == ["ai", "offline"]
+    detail = client.get(f"/quizzes/{result['id']}", headers=_headers(user))
+    assert detail.status_code == 200
+    assert detail.json()["questions"][0]["engine"] == "offline"
+
+
+def test_ai_rate_limit_cooldown_falls_back_with_last_provider_reason(
+    client, db_session, monkeypatch
+):
+    user = _user(db_session, "quiz-ai-rate-limit-cooldown@example.test")
+    document = Document(owner_id=user.id, title="NLP notes", status="ready")
+    db_session.add(document)
+    db_session.flush()
+    chunk = Chunk(
+        doc_id=document.id,
+        page=1,
+        page_start=1,
+        page_end=1,
+        text="Python language supports indentation in its standard code syntax.",
+        token_count=10,
+        chunk_index=0,
+    )
+    db_session.add(chunk)
+    db_session.commit()
+    offline_question = _source_question(
+        chunk,
+        answer="Python language",
+        evidence="Python language supports indentation in its standard code syntax.",
+        question="Which language supports indentation in its standard code syntax?",
+    )
+
+    class CoolingProvider:
+        history = []
+        skipped = [{"provider": "gemini", "reason": "cooldown"}]
+        last_error_type = "RateLimitError"
+        last_error_message = "Gemini rate limit (429) encountered."
+
+    class FailedAI:
+        def __init__(self, provider):
+            self.provider = provider
+
+        def generate(self, *_args, **_kwargs):
+            raise ProviderUnavailableError("All configured providers are unavailable.")
+
+    class FakeOffline:
+        qa_model = staticmethod(lambda *_: "Python language")
+
+        def generate(self, *_args, **_kwargs):
+            return [offline_question]
+
+    monkeypatch.setattr(quizzes, "_provider", lambda: CoolingProvider())
+    monkeypatch.setattr(quizzes, "LLMEngine", FailedAI)
+    monkeypatch.setattr(quizzes, "ClassicEngine", FakeOffline)
+    monkeypatch.setattr(quizzes, "embedding_similarity", lambda *_args: 0.0)
+
+    response = client.post(
+        "/quizzes",
+        headers=_headers(user),
+        json={
+            "document_ids": [document.id],
+            "engine": "ai",
+            "question_types": ["short_answer"],
+            "count": 1,
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["report"]["provider_error"] == "Gemini rate limit (429) encountered."
+    assert result["report"]["fallback_reason"] == "ai_generation_failed"
+    assert result["report"]["by_type"]["short_answer"]["produced"] == 1
 
 
 def test_auto_builds_ten_mixed_questions_with_ai_first_then_offline(
