@@ -227,6 +227,40 @@ class SyllabusTopic(Base):
     syllabus: Mapped[Syllabus] = relationship(back_populates="topics")
 
 
+class ParsedSyllabus(Base):
+    __tablename__ = "syllabus"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    course_title: Mapped[str] = mapped_column(String(255))
+    filename: Mapped[str] = mapped_column(String(255))
+    generator: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+    units: Mapped[list["SyllabusUnit"]] = relationship(
+        back_populates="syllabus",
+        cascade="all, delete-orphan",
+        order_by="SyllabusUnit.position",
+    )
+
+
+class SyllabusUnit(Base):
+    __tablename__ = "syllabus_unit"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    syllabus_id: Mapped[int] = mapped_column(
+        ForeignKey("syllabus.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(Integer)
+    number: Mapped[str] = mapped_column(String(32))
+    title: Mapped[str] = mapped_column(String(255))
+    topics: Mapped[list[str]] = mapped_column(JSON, default=list)
+    syllabus: Mapped[ParsedSyllabus] = relationship(back_populates="units")
+
+
 class ChunkTopic(Base):
     __tablename__ = "chunk_topics"
     __table_args__ = (UniqueConstraint("chunk_id", "topic_id"),)
@@ -292,6 +326,7 @@ class Quiz(TimestampMixin, Base):
         ForeignKey("documents.id", ondelete="SET NULL")
     )
     engine: Mapped[str] = mapped_column(String(16), default="classic")
+    generator: Mapped[str | None] = mapped_column(String(128))
     generation_report: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
     questions: Mapped[list["Question"]] = relationship(

@@ -123,6 +123,56 @@
         ]
       }
     },
+    "/auth/ai-settings": {
+      "patch": {
+        "tags": [
+          "authentication"
+        ],
+        "summary": "Update Ai Settings",
+        "operationId": "update_ai_settings_auth_ai_settings_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AISettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Update Ai Settings Auth Ai Settings Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/auth/login": {
       "post": {
         "tags": [
@@ -246,6 +296,30 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/ai-status": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "System Ai Status",
+        "description": "Expose provider readiness without credentials.",
+        "operationId": "system_ai_status_system_ai_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response System Ai Status System Ai Status Get"
                 }
               }
             }
@@ -536,6 +610,254 @@
                   "additionalProperties": true,
                   "title": "Response Get Summary Analytics Summary Get"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/documents/{document_id}/key-points": {
+      "post": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Start Key Points",
+        "description": "Queue or return a cached, grounded study sheet.",
+        "operationId": "start_key_points_documents__document_id__key_points_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Document Id"
+            }
+          },
+          {
+            "name": "engine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(llm|extractive|t5)$",
+              "default": "llm",
+              "title": "Engine"
+            }
+          },
+          {
+            "name": "length",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(short|standard|detailed)$",
+              "default": "standard",
+              "title": "Length"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(document|unit)$",
+              "default": "document",
+              "title": "Scope"
+            }
+          },
+          {
+            "name": "unit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Unit"
+            }
+          },
+          {
+            "name": "pages",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 4000
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pages"
+            }
+          },
+          {
+            "name": "regenerate",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Regenerate"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Get Key Points",
+        "description": "Read the matching study sheet or report job progress.",
+        "operationId": "get_key_points_documents__document_id__key_points_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Document Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "engine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(llm|extractive|t5)$",
+              "default": "llm",
+              "title": "Engine"
+            }
+          },
+          {
+            "name": "length",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(short|standard|detailed)$",
+              "default": "standard",
+              "title": "Length"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(document|unit)$",
+              "default": "document",
+              "title": "Scope"
+            }
+          },
+          {
+            "name": "unit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Unit"
+            }
+          },
+          {
+            "name": "pages",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 4000
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pages"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -1092,6 +1414,62 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Update Document",
+        "description": "Update an owned document's privacy setting.",
+        "operationId": "update_document_documents__document_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentPrivacyUpdate"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2509,7 +2887,7 @@
           "quizzes"
         ],
         "summary": "Create Quiz",
-        "description": "Generate a bounded quiz from only the authenticated user's ready documents.",
+        "description": "Generate a topic-based MCQ quiz using a hosted language model.",
         "operationId": "create_quiz_quizzes_post",
         "security": [
           {
@@ -2527,7 +2905,7 @@
           }
         },
         "responses": {
-          "201": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
@@ -3870,7 +4248,7 @@
               "type": "integer",
               "maximum": 40,
               "minimum": 1,
-              "default": 40,
+              "default": 30,
               "title": "Count"
             }
           },
@@ -3946,6 +4324,76 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Generate Flashcards Study Documents  Document Id  Flashcards Generate Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/study/syllabi/{syllabus_id}/topics/{topic_id}/flashcards/generate": {
+      "post": {
+        "tags": [
+          "study"
+        ],
+        "summary": "Generate Syllabus Topic Flashcards",
+        "operationId": "generate_syllabus_topic_flashcards_study_syllabi__syllabus_id__topics__topic_id__flashcards_generate_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "syllabus_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Syllabus Id"
+            }
+          },
+          {
+            "name": "topic_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Topic Id"
+            }
+          },
+          {
+            "name": "count",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 40,
+              "minimum": 1,
+              "default": 30,
+              "title": "Count"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Generate Syllabus Topic Flashcards Study Syllabi  Syllabus Id  Topics  Topic Id  Flashcards Generate Post"
                 }
               }
             }
@@ -5692,6 +6140,80 @@
         ]
       }
     },
+    "/syllabi/active": {
+      "get": {
+        "tags": [
+          "syllabi"
+        ],
+        "summary": "Get Active Syllabus",
+        "operationId": "get_active_syllabus_syllabi_active_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Active Syllabus Syllabi Active Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "syllabi"
+        ],
+        "summary": "Set Active Syllabus",
+        "operationId": "set_active_syllabus_syllabi_active_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActiveSyllabusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Set Active Syllabus Syllabi Active Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/syllabi/{syllabus_id}": {
       "get": {
         "tags": [
@@ -5822,6 +6344,65 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/syllabi/{syllabus_id}/notes": {
+      "put": {
+        "tags": [
+          "syllabi"
+        ],
+        "summary": "Set Note Documents",
+        "operationId": "set_note_documents_syllabi__syllabus_id__notes_put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "syllabus_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Syllabus Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotesBindingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Note Documents Syllabi  Syllabus Id  Notes Put"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -6091,6 +6672,74 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Get Coverage Syllabi  Syllabus Id  Coverage Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/syllabi/{syllabus_id}/topics/{topic_id}/important-questions": {
+      "post": {
+        "tags": [
+          "syllabi"
+        ],
+        "summary": "Topic Important Questions",
+        "operationId": "topic_important_questions_syllabi__syllabus_id__topics__topic_id__important_questions_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "syllabus_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Syllabus Id"
+            }
+          },
+          {
+            "name": "topic_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Topic Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionBatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Topic Important Questions Syllabi  Syllabus Id  Topics  Topic Id  Important Questions Post"
                 }
               }
             }
@@ -6889,10 +7538,64 @@
           }
         }
       }
+    },
+    "/health/ready": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Readiness",
+        "description": "Report database, local model warm-up, and AI provider availability.",
+        "operationId": "readiness_health_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Readiness Health Ready Get"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "AISettingsUpdate": {
+        "properties": {
+          "local_models_only": {
+            "type": "boolean",
+            "title": "Local Models Only"
+          }
+        },
+        "type": "object",
+        "required": [
+          "local_models_only"
+        ],
+        "title": "AISettingsUpdate"
+      },
+      "ActiveSyllabusRequest": {
+        "properties": {
+          "syllabus_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Syllabus Id"
+          }
+        },
+        "type": "object",
+        "title": "ActiveSyllabusRequest"
+      },
       "AnswerEntry": {
         "properties": {
           "question_id": {
@@ -6925,6 +7628,19 @@
             "maxLength": 2000,
             "title": "Answer",
             "default": ""
+          },
+          "answer_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 3,
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Index"
           }
         },
         "type": "object",
@@ -6962,6 +7678,11 @@
             "type": "string",
             "contentMediaType": "application/octet-stream",
             "title": "File"
+          },
+          "is_private": {
+            "type": "boolean",
+            "title": "Is Private",
+            "default": true
           }
         },
         "type": "object",
@@ -7163,6 +7884,19 @@
           "ocr_status"
         ],
         "title": "DocumentPageResponse"
+      },
+      "DocumentPrivacyUpdate": {
+        "properties": {
+          "is_private": {
+            "type": "boolean",
+            "title": "Is Private"
+          }
+        },
+        "type": "object",
+        "required": [
+          "is_private"
+        ],
+        "title": "DocumentPrivacyUpdate"
       },
       "DocumentResponse": {
         "properties": {
@@ -7587,6 +8321,23 @@
         ],
         "title": "MultiDocumentQuestionRequest"
       },
+      "NotesBindingRequest": {
+        "properties": {
+          "document_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Document Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_ids"
+        ],
+        "title": "NotesBindingRequest"
+      },
       "PageRangeRequest": {
         "properties": {
           "text": {
@@ -7703,6 +8454,23 @@
               }
             ],
             "title": "Doc Ids"
+          },
+          "topic_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic Id"
+          },
+          "use_web_search": {
+            "type": "boolean",
+            "title": "Use Web Search",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -7820,6 +8588,17 @@
         "type": "object",
         "title": "PublicProfileUpdate"
       },
+      "QuestionBatchRequest": {
+        "properties": {
+          "suggest_likely": {
+            "type": "boolean",
+            "title": "Suggest Likely",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "QuestionBatchRequest"
+      },
       "QuestionGenerationRequest": {
         "properties": {
           "chunk_id": {
@@ -7879,8 +8658,6 @@
       "QuizEngine": {
         "type": "string",
         "enum": [
-          "auto",
-          "offline",
           "ai"
         ],
         "title": "QuizEngine"
@@ -8269,6 +9046,11 @@
             "type": "boolean",
             "title": "Run Async",
             "default": false
+          },
+          "use_web_search": {
+            "type": "boolean",
+            "title": "Use Web Search",
+            "default": false
           }
         },
         "type": "object",
@@ -8316,6 +9098,19 @@
               }
             ],
             "title": "Document Id"
+          },
+          "note_document_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Note Document Ids"
+          },
+          "use_web_search": {
+            "type": "boolean",
+            "title": "Use Web Search",
+            "default": false
           }
         },
         "type": "object",
@@ -8620,6 +9415,11 @@
           "show_on_leaderboards": {
             "type": "boolean",
             "title": "Show On Leaderboards"
+          },
+          "local_models_only": {
+            "type": "boolean",
+            "title": "Local Models Only",
+            "default": false
           }
         },
         "type": "object",
@@ -8776,6 +9576,13 @@
             "title": "Title",
             "default": "Study quiz"
           },
+          "subject": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Subject",
+            "default": "General"
+          },
           "document_ids": {
             "items": {
               "type": "integer"
@@ -8862,7 +9669,7 @@
               "$ref": "#/components/schemas/QuestionType"
             },
             "type": "array",
-            "maxItems": 4,
+            "maxItems": 1,
             "minItems": 1,
             "title": "Question Types"
           },
@@ -8875,7 +9682,7 @@
           },
           "engine": {
             "$ref": "#/components/schemas/QuizEngine",
-            "default": "auto"
+            "default": "ai"
           },
           "difficulty": {
             "anyOf": [
@@ -8886,6 +9693,11 @@
                 "type": "null"
               }
             ]
+          },
+          "use_web_search": {
+            "type": "boolean",
+            "title": "Use Web Search",
+            "default": false
           }
         },
         "type": "object",

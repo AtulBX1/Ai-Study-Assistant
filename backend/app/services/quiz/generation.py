@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import random
 import re
 import time
 import unicodedata
@@ -10,7 +11,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from app.nlp.preprocessing import strip_number_masks
-from app.services.quiz.schemas import QuizQuestion
+from app.services.quiz.schemas import FORBIDDEN_QUESTION_REFERENCE, QuizQuestion
 from app.services.quiz.validation import (
     GENERIC_ANSWERS,
     STEM_STOPWORDS,
@@ -164,6 +165,30 @@ def extract_json_value(raw: str) -> Any:
         if isinstance(value, (dict, list)):
             return value
     raise ValueError("No JSON object or array was found in provider output.")
+
+
+def shuffle_multiple_choice_options(question: QuizQuestion) -> int | None:
+    """Randomize four MCQ options and retain the correct answer's new index."""
+    if question.type.value != "multiple_choice":
+        return None
+    if question.options is None or len(question.options) != 4:
+        raise ValueError("Multiple-choice questions must have exactly four options.")
+    if (
+        sum(
+            option.casefold() == question.correct_answer.casefold()
+            for option in question.options
+        )
+        != 1
+    ):
+        raise ValueError("The correct answer must match exactly one option.")
+    random.shuffle(question.options)
+    correct_index = next(
+        index
+        for index, option in enumerate(question.options)
+        if option.casefold() == question.correct_answer.casefold()
+    )
+    question.correct_index = correct_index
+    return correct_index
 
 
 def normalize_question_item(item: Any) -> dict[str, Any]:
@@ -337,6 +362,42 @@ def _quiz_response_schema() -> dict[str, Any]:
     return {
         "type": "object",
         "properties": {"questions": {"type": "array", "items": item_schema}},
+        "required": ["questions"],
+        "additionalProperties": False,
+    }
+
+
+def _multiple_choice_batch_schema() -> dict[str, Any]:
+    item = {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string"},
+            "options": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 4,
+                "maxItems": 4,
+            },
+            "correct_index": {"type": "integer", "minimum": 0, "maximum": 3},
+            "source_chunk_id": {"type": "integer"},
+            "explanation": {"type": "string"},
+            "difficulty": {"type": "string", "enum": ["easy", "medium", "hard"]},
+            "topic": {"type": "string"},
+        },
+        "required": [
+            "question",
+            "options",
+            "correct_index",
+            "source_chunk_id",
+            "explanation",
+            "difficulty",
+            "topic",
+        ],
+        "additionalProperties": False,
+    }
+    return {
+        "type": "object",
+        "properties": {"questions": {"type": "array", "items": item}},
         "required": ["questions"],
         "additionalProperties": False,
     }
@@ -681,6 +742,132 @@ def select_distractors(
         if len(result) == count:
             break
     return result
+
+
+def generate_rule_based_multiple_choice(
+    chunks: Sequence[Any],
+    *,
+    count: int,
+    prior_questions: Sequence[str] = (),
+) -> list[QuizQuestion]:
+    """Create grounded MCQs without loading transformer or QA models."""
+    if count < 1:
+        return []
+    records: list[tuple[Any, str, list[str]]] = []
+    all_terms: dict[str, str] = {}
+
+    def add_term(value: str, *, key_term: bool = False) -> None:
+        term = re.sub(r"\s+", " ", value).strip(" .,:;")
+        words = TOKEN.findall(term)
+        if (
+            not term
+            or not words
+            or len(words) > 5
+            or words[0].casefold() in BAD_CANDIDATE_STARTS
+            or (len(words) == 1 and term.casefold() in GENERIC_ANSWERS)
+        ):
+            return
+        all_terms.setdefault(term.casefold(), term)
+
+    for chunk in chunks:
+        source_text = " ".join(str(chunk.text).split())
+        key_terms = [
+            str(term).strip()
+            for term in getattr(chunk, "key_terms", [])
+            if isinstance(term, str) and term.strip()
+        ]
+        for term in key_terms:
+            add_term(term, key_term=True)
+        for pattern in (WORD, NOUN_PHRASE):
+            for match in pattern.finditer(source_text):
+                add_term(match.group())
+        sentences = []
+        for sentence in re.split(r"(?<=[.!?])\s+", source_text):
+            words = TOKEN.findall(sentence)
+            if (
+                len(words) >= 8
+                and len(words) <= 45
+                and sentence[:1].isupper()
+                and sentence[-1:] in ".!?"
+            ):
+                sentences.append(sentence.strip())
+        records.extend((chunk, sentence, key_terms) for sentence in sentences)
+
+    candidates = [
+        (term, "TERM")
+        for term in sorted(
+            all_terms.values(),
+            key=lambda value: (-len(TOKEN.findall(value)), value.casefold()),
+        )
+    ]
+    seen = {
+        re.sub(r"\W+", " ", question.casefold()).strip() for question in prior_questions
+    }
+    used_answers: set[str] = set()
+    generated: list[QuizQuestion] = []
+    for chunk, sentence, key_terms in records:
+        terms = [
+            term
+            for term in key_terms
+            if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", sentence, re.I)
+        ]
+        terms.extend(
+            value
+            for value, _ in candidates
+            if re.search(rf"(?<!\w){re.escape(value)}(?!\w)", sentence, re.I)
+        )
+        answer = next(
+            (
+                term
+                for term in terms
+                if term.casefold() not in used_answers and len(TOKEN.findall(term)) >= 1
+            ),
+            None,
+        )
+        if answer is None:
+            continue
+        distractors = select_distractors(answer, candidates, count=3)
+        if len(distractors) < 3:
+            continue
+        masked = re.sub(
+            rf"(?<!\w){re.escape(answer)}(?!\w)",
+            "_____",
+            sentence,
+            count=1,
+            flags=re.I,
+        ).rstrip(".!? ")
+        question = clean_question_stem(
+            f"Which term completes this source statement: {masked}?"
+        )
+        normalized_question = re.sub(r"\W+", " ", question.casefold()).strip()
+        if normalized_question in seen:
+            continue
+        source_text = " ".join(str(chunk.text).split())
+        if sentence.casefold() not in source_text.casefold():
+            continue
+        try:
+            generated.append(
+                QuizQuestion(
+                    question=question,
+                    type="multiple_choice",
+                    options=[answer, *distractors],
+                    correct_answer=answer,
+                    evidence=sentence,
+                    explanation=sentence,
+                    source_chunk_id=chunk.id,
+                    page=chunk.page,
+                    difficulty="medium",
+                    engine="offline",
+                    topic=getattr(chunk, "section", None) or "General",
+                )
+            )
+        except ValueError:
+            continue
+        seen.add(normalized_question)
+        used_answers.add(answer.casefold())
+        if len(generated) >= count:
+            break
+    return generated
 
 
 def balance_true_false_questions(
@@ -1219,6 +1406,189 @@ class LLMEngine:
                 validation_errors.append(str(error))
         raise StructuredOutputError(
             "Provider output failed JSON/Pydantic validation twice: "
+            + "; ".join(validation_errors),
+            parse_failures=self.last_parse_failures,
+        )
+
+    def generate_multiple_choice(
+        self,
+        chunks: Sequence[Any],
+        *,
+        count: int,
+        topic: str = "General",
+        subject: str = "General",
+        difficulty: str | None = None,
+        prior_questions: Sequence[str] = (),
+    ) -> list[QuizQuestion]:
+        """Generate grounded MCQs from several short source chunks in one request."""
+        if count < 1:
+            return []
+        sources = {
+            int(chunk.id): {
+                "page": int(chunk.page),
+                "text": str(chunk.text)[:900],
+                "prompt_text": clean_chunk_text(str(chunk.text))[:900],
+            }
+            for chunk in chunks[:8]
+        }
+        if not sources:
+            return []
+        system_prompt = (
+            "Write exam-quality conceptual multiple-choice questions about the "
+            "requested syllabus topic. The questions must be answerable without "
+            "seeing any source document. The supplied chunks are background "
+            "context only; do not refer to them or require their wording. Return "
+            "only strict JSON."
+        )
+        prompt = (
+            f"Create exactly {count} distinct multiple-choice questions. Subject: "
+            f"{subject}. Topic or heading: {topic}. Difficulty: "
+            f"{difficulty or 'mixed'}. Every question must be self-contained and "
+            "include any scenario, code, formula, or data needed to answer it. "
+            "Use a mix of definitions, applications, comparisons, scenarios, and "
+            "'which is NOT' questions. Each question must have exactly four "
+            "plausible options based on common misconceptions and exactly one "
+            "clearly correct option. Use a zero-based correct_index. Include a "
+            "concise explanation, difficulty, and topic. Set source_chunk_id only "
+            "to identify the most relevant background page; do not require a "
+            "supporting sentence from that chunk. Never use phrases such as "
+            "'according to the text/document/passage/page/author', 'the document "
+            "states', 'as mentioned above', or 'in the given sentence'. Do not "
+            "duplicate these prior questions: "
+            + json.dumps(list(prior_questions), ensure_ascii=False)
+            + ". Return one JSON object with a questions array matching this "
+            "schema: "
+            + json.dumps(_multiple_choice_batch_schema())
+            + "\nSOURCE CHUNKS:\n"
+            + json.dumps(
+                [
+                    {
+                        "source_chunk_id": chunk_id,
+                        "page": source["page"],
+                        "text": source["prompt_text"],
+                    }
+                    for chunk_id, source in sources.items()
+                ],
+                ensure_ascii=False,
+            )
+        )
+        max_tokens = max(self.output_token_cap, count * 350)
+        validation_errors: list[str] = []
+        self.last_parse_failures = 0
+        self.last_rejections = Counter()
+        for attempt in range(1):
+            attempt_prompt = prompt
+            if attempt:
+                attempt_prompt += (
+                    "\nRETRY: the previous output was not valid JSON. Return only "
+                    "one JSON object with a questions array. Do not use markdown."
+                )
+            raw = self._call_with_throttle(
+                attempt_prompt, system_prompt, max_tokens=max_tokens
+            )
+            try:
+                content = response_message_content(raw)
+                diagnostics = self._provider_diagnostics()
+                if diagnostics.get("finish_reason") == "length" or not content.strip():
+                    raise ValueError("Provider output was truncated or empty.")
+                data = extract_json_value(content)
+                if isinstance(data, dict):
+                    data = [data]
+                if not isinstance(data, list):
+                    raise ValueError("Top-level JSON must be an object or array.")
+            except (ValueError, TypeError, KeyError) as error:
+                self.last_parse_failures += 1
+                validation_errors.append(str(error))
+                continue
+
+            accepted: list[QuizQuestion] = []
+            seen_questions = {
+                re.sub(r"\W+", " ", question.casefold()).strip()
+                for question in prior_questions
+            }
+            for item in data:
+                if not isinstance(item, dict):
+                    self.last_rejections["invalid_question"] += 1
+                    continue
+                question = clean_question_stem(str(item.get("question", "")).strip())
+                options = item.get("options")
+                index = item.get("correct_index")
+                chunk_id = item.get("source_chunk_id")
+                explanation = str(item.get("explanation", "")).strip()
+                item_topic = str(item.get("topic", "")).strip()
+                item_difficulty = item.get("difficulty")
+                if (
+                    not question
+                    or not isinstance(options, list)
+                    or len(options) != 4
+                    or type(index) is not int
+                    or index < 0
+                    or index > 3
+                    or type(chunk_id) is not int
+                    or chunk_id not in sources
+                    or not explanation
+                    or not item_topic
+                    or not isinstance(item_difficulty, str)
+                    or item_difficulty not in {"easy", "medium", "hard"}
+                ):
+                    self.last_rejections["invalid_question"] += 1
+                    continue
+                if FORBIDDEN_QUESTION_REFERENCE.search(question):
+                    self.last_rejections["forbidden_phrase"] += 1
+                    continue
+                if difficulty and item_difficulty != difficulty:
+                    self.last_rejections["difficulty_mismatch"] += 1
+                    continue
+                cleaned_options = [
+                    re.sub(r"^[A-D][.)]\s*", "", str(option)).strip()
+                    for option in options
+                ]
+                if (
+                    any(not option for option in cleaned_options)
+                    or len(
+                        {
+                            " ".join(option.split()).casefold()
+                            for option in cleaned_options
+                        }
+                    )
+                    != 4
+                ):
+                    self.last_rejections["invalid_options"] += 1
+                    continue
+                normalized_question = re.sub(r"\W+", " ", question.casefold()).strip()
+                if normalized_question in seen_questions:
+                    self.last_rejections["duplicate"] += 1
+                    continue
+                try:
+                    candidate = QuizQuestion.model_validate(
+                        {
+                            "question": question,
+                            "type": "multiple_choice",
+                            "options": cleaned_options,
+                            "correct_answer": cleaned_options[index],
+                            "evidence": explanation,
+                            "explanation": explanation,
+                            "source_chunk_id": chunk_id,
+                            "page": sources[chunk_id]["page"],
+                            "difficulty": item_difficulty,
+                            "engine": "ai",
+                            "topic": item_topic or topic,
+                            "provider": getattr(self.provider, "last_provider", "")
+                            or getattr(self.provider, "name", None),
+                        }
+                    )
+                except (ValueError, TypeError):
+                    self.last_rejections["invalid_question"] += 1
+                    continue
+                accepted.append(candidate)
+                seen_questions.add(normalized_question)
+                if len(accepted) >= count:
+                    break
+            self.questions_returned += len(accepted)
+            return accepted
+
+        raise StructuredOutputError(
+            "Provider output failed JSON parsing twice: "
             + "; ".join(validation_errors),
             parse_failures=self.last_parse_failures,
         )

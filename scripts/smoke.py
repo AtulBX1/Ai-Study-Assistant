@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import re
+import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -15,6 +19,325 @@ from urllib.request import Request, urlopen
 
 MAX_LLM_REQUESTS = 15
 RETRY_GAP_SECONDS = 20
+
+
+def _quiz_generation_self_test() -> int:
+    """Run hosted-only quiz checks with fake providers and an in-memory database."""
+    backend_path = str(Path(__file__).resolve().parents[1] / "backend")
+    if backend_path not in sys.path:
+        sys.path.insert(0, backend_path)
+
+    from app.routers import quizzes
+    from app.services.quiz.generation import LLMEngine
+    from app.services.quiz.schemas import GenerationRequest
+    from app.services.rag.providers import ProviderChain, RateLimitError
+
+    evidence = "Self-attention relates token representations using learned projections."
+    source = SimpleNamespace(
+        id=77,
+        page=2,
+        text=evidence + " Positional encodings provide order information.",
+        section="Self-attention",
+    )
+
+    def items(chunk_id: int, start: int, amount: int, *, forbidden=False):
+        result = []
+        for index in range(start, start + amount):
+            correct_index = index % 4
+            options = [
+                f"Concept {index} misconception A",
+                f"Concept {index} misconception B",
+                f"Concept {index} misconception C",
+            ]
+            options.insert(correct_index, f"Concept {index} correct")
+            result.append(
+                {
+                    "question": (
+                        "According to the passage, how does self-attention work?"
+                        if forbidden
+                        else f"In a transformer encoder, what does self-attention compute for token {index}?"
+                    ),
+                    "options": options,
+                    "correct_index": correct_index,
+                    "source_chunk_id": chunk_id,
+                    "explanation": "Self-attention relates token representations.",
+                    "difficulty": "medium",
+                    "topic": "Self-attention",
+                }
+            )
+        return result
+
+    class FakeProvider:
+        name = "groq"
+        model_name = "openai/gpt-oss-120b"
+        last_provider = "groq"
+        last_model = "openai/gpt-oss-120b"
+
+        def __init__(self, outputs=None):
+            self.outputs = list(outputs or [])
+            self.calls = 0
+            self.last_prompt = ""
+
+        def generate_json(self, prompt, **_kwargs):
+            self.calls += 1
+            self.last_prompt = prompt
+            requested = int(re.search(r"Create exactly (\d+)", prompt).group(1))
+            response = (
+                self.outputs.pop(0)
+                if self.outputs
+                else items(source.id, 0, requested)
+            )
+            return json.dumps({"questions": response})
+
+    cases: list[tuple[str, bool]] = []
+    rejected_provider = FakeProvider([items(source.id, 0, 1, forbidden=True)])
+    rejected_engine = LLMEngine(
+        rejected_provider,
+        min_delay_seconds=0,
+        backoff_cap_seconds=0,
+        output_token_cap=4000,
+    )
+    rejected = rejected_engine.generate_multiple_choice(
+        [source], count=1, topic="Self-attention", subject="NLP", difficulty="medium"
+    )
+    cases.append(
+        (
+            "forbidden document-reference phrase rejected",
+            not rejected and rejected_engine.last_rejections["forbidden_phrase"] == 1,
+        )
+    )
+    cases.append(
+        (
+            "prompt includes topic subject and difficulty",
+            all(
+                text in rejected_provider.last_prompt
+                for text in (
+                    "Subject: NLP",
+                    "Topic or heading: Self-attention",
+                    "Difficulty: medium",
+                    "self-contained",
+                    "common misconceptions",
+                )
+            ),
+        )
+    )
+
+    class RateLimitOnce:
+        name = "groq"
+        model_name = "openai/gpt-oss-120b"
+        is_external = False
+
+        def __init__(self):
+            self.calls = 0
+
+        def generate_json(self, *_args, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise RateLimitError("simulated 429")
+            return '{"questions": []}'
+
+    retry_provider = RateLimitOnce()
+    retry_chain = ProviderChain(
+        [retry_provider], rate_limit_retries=1, rate_limit_retry_delay_seconds=0
+    )
+    retry_result = retry_chain.generate_json("return strict JSON")
+    cases.append(
+        (
+            "429 retries once then succeeds",
+            retry_result == '{"questions": []}' and retry_provider.calls == 2,
+        )
+    )
+
+    route_result = _quiz_route_submission_self_test(
+        items=items, provider_factory=FakeProvider
+    )
+    cases.extend(route_result)
+    for label, passed in cases:
+        print(f"quiz generation fake check | {'PASS' if passed else 'FAIL'} | {label}")
+    return 0 if all(passed for _, passed in cases) else 1
+
+
+def _quiz_route_submission_self_test(
+    *,
+    items: Callable[..., list[dict[str, Any]]],
+    provider_factory: Callable[..., Any],
+):
+    """Check privacy, persistence, provider label, and idempotent submission."""
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.core.database import Base
+    from app.models import Chunk, Document, Question, Quiz, User
+    from app.routers import quizzes
+    from app.routers.quizzes import AnswerItem, SubmitAnswers
+    from app.services.quiz.schemas import GenerationRequest
+    from fastapi import HTTPException
+
+    database_engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(database_engine)
+    session_factory = sessionmaker(
+        bind=database_engine,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+    session = session_factory()
+    original_provider = quizzes._provider
+    provider = None
+    try:
+        user = User(
+            email="quiz-smoke@example.test",
+            full_name="Quiz Smoke",
+            password_hash="unused",
+        )
+        document = Document(
+            owner_id=1,
+            title="Natural Language Processing",
+            status="ready",
+            is_private=False,
+        )
+        session.add(user)
+        session.flush()
+        document.owner_id = user.id
+        session.add(document)
+        session.flush()
+        chunk = Chunk(
+            doc_id=document.id,
+            page=2,
+            page_start=2,
+            page_end=2,
+            section="Self-attention",
+            text="Self-attention relates tokens with learned query and key vectors.",
+            token_count=12,
+            chunk_index=0,
+        )
+        session.add(chunk)
+        session.commit()
+        provider = provider_factory([items(chunk.id, 0, 12)])
+        quizzes._provider = lambda: provider
+
+        state = random.getstate()
+        random.seed(472)
+        try:
+            response = quizzes.create_quiz(
+                GenerationRequest(
+                    title="Self-attention smoke",
+                    subject="Natural Language Processing",
+                    document_ids=[document.id],
+                    topics=["Self-attention"],
+                    count=10,
+                    difficulty="medium",
+                ),
+                session,
+                user,
+            )
+        finally:
+            random.setstate(state)
+
+        stored = list(
+            session.scalars(
+                select(Question)
+                .where(Question.quiz_id == response["id"])
+                .order_by(Question.id)
+            )
+        )
+        indexes = {question.options["correct_index"] for question in stored}
+        correct = all(
+            question.options["choices"][question.options["correct_index"]]
+            == question.answer
+            for question in stored
+        )
+        cases = [
+            (
+                "12 generated MCQs truncate to 10 persisted",
+                response["produced"] == 10 and len(stored) == 10 and provider.calls == 1,
+            ),
+            ("persisted correct indexes vary across 0-3", indexes == {0, 1, 2, 3}),
+            ("shuffled correct indexes still point to correct options", correct),
+            (
+                "generator label records the actual provider",
+                response["generator"] == "groq:gpt-oss-120b"
+                and session.get(Quiz, response["id"]).generator == response["generator"],
+            ),
+        ]
+        attempt = quizzes.start_attempt(response["id"], session, user)
+        answer_payload = SubmitAnswers(
+            answers=[
+                AnswerItem(
+                    question_id=question.id,
+                    answer_index=question.options["correct_index"],
+                )
+                for question in stored
+            ]
+        )
+        first = quizzes.submit_answers(
+            response["id"], attempt["attempt_id"], answer_payload, session, user
+        )
+        second = quizzes.submit_answers(
+            response["id"], attempt["attempt_id"], answer_payload, session, user
+        )
+        cases.append(
+            (
+                "submitting the same attempt twice returns the same full score",
+                first["score"] == second["score"] == 1
+                and first["correct"] == second["correct"] == 10
+                and first["attempt_id"] == second["attempt_id"],
+            )
+        )
+
+        private_document = Document(
+            owner_id=user.id,
+            title="Private notes",
+            status="ready",
+            is_private=True,
+        )
+        session.add(private_document)
+        session.commit()
+        provider_calls = provider.calls
+        try:
+            quizzes.create_quiz(
+                GenerationRequest(
+                    document_ids=[private_document.id],
+                    topics=["Self-attention"],
+                    count=1,
+                ),
+                session,
+                user,
+            )
+        except HTTPException as error:
+            blocked = (
+                error.status_code == 403
+                and error.detail == "Make this document non-private to generate a quiz."
+            )
+        else:
+            blocked = False
+        cases.append(
+            ("private document blocked before any provider call", blocked and provider.calls == provider_calls)
+        )
+        return cases
+    finally:
+        quizzes._provider = original_provider
+        session.close()
+        Base.metadata.drop_all(database_engine)
+        database_engine.dispose()
+
+
+def _syllabus_ai_self_test() -> int:
+    """Run fake-provider syllabus parsing and unit-quiz checks."""
+    import pytest
+
+    backend_path = Path(__file__).resolve().parents[1] / "backend"
+    if str(backend_path) not in sys.path:
+        sys.path.insert(0, str(backend_path))
+    return int(
+        pytest.main(
+            ["-q", str(backend_path / "tests" / "test_syllabus_ai.py")]
+        )
+    )
 
 
 @dataclass
@@ -104,9 +427,7 @@ class API:
         else:
             detail = "OK" if status < 400 else raw
         if llm_feature and status == 429:
-            self.llm_cooldowns[llm_feature] = (
-                time.monotonic() + RETRY_GAP_SECONDS
-            )
+            self.llm_cooldowns[llm_feature] = time.monotonic() + RETRY_GAP_SECONDS
         return Result(status, _safe_detail(detail), request_id, payload)
 
 
@@ -123,11 +444,19 @@ def _strings(value: Any) -> Iterator[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--email", required=True)
-    parser.add_argument("--password", required=True)
-    parser.add_argument("--document-id", required=True, type=int)
+    parser.add_argument("--quiz-generation-self-test", action="store_true")
+    parser.add_argument("--syllabus-ai-self-test", action="store_true")
+    parser.add_argument("--email")
+    parser.add_argument("--password")
+    parser.add_argument("--document-id", type=int)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     args = parser.parse_args()
+    if args.quiz_generation_self_test:
+        return _quiz_generation_self_test()
+    if args.syllabus_ai_self_test:
+        return _syllabus_ai_self_test()
+    if not args.email or not args.password or args.document_id is None:
+        parser.error("--email, --password, and --document-id are required")
 
     api = API(args.base_url)
     rows: list[tuple[str, str, Result]] = []

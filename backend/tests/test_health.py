@@ -26,7 +26,7 @@ def test_request_id_is_propagated() -> None:
     assert response.headers["x-request-id"] == "test-request-123"
 
 
-def test_unhandled_error_is_json_with_request_id_and_cors() -> None:
+def test_unhandled_error_is_logged_with_traceback_and_request_id(caplog) -> None:
     def explode() -> None:
         raise RuntimeError("private implementation detail")
 
@@ -48,6 +48,8 @@ def test_unhandled_error_is_json_with_request_id_and_cors() -> None:
         "request_id": "error-123",
     }
     assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+    assert "Unhandled request error request_id=error-123" in caplog.text
+    assert "RuntimeError: private implementation detail" in caplog.text
 
 
 @pytest.mark.parametrize(

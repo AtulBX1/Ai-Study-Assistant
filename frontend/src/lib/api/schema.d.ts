@@ -43,6 +43,23 @@ export interface paths {
         patch: operations["update_public_profile_auth_profile_patch"];
         trace?: never;
     };
+    "/auth/ai-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Ai Settings */
+        patch: operations["update_ai_settings_auth_ai_settings_patch"];
+        trace?: never;
+    };
     "/auth/login": {
         parameters: {
             query?: never;
@@ -97,6 +114,26 @@ export interface paths {
          * @description Revoke a refresh token so it can no longer renew access.
          */
         post: operations["logout_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/ai-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * System Ai Status
+         * @description Expose provider readiness without credentials.
+         */
+        get: operations["system_ai_status_system_ai_status_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -237,6 +274,30 @@ export interface paths {
         get: operations["get_summary_analytics_summary_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/documents/{document_id}/key-points": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Key Points
+         * @description Read the matching study sheet or report job progress.
+         */
+        get: operations["get_key_points_documents__document_id__key_points_get"];
+        put?: never;
+        /**
+         * Start Key Points
+         * @description Queue or return a cached, grounded study sheet.
+         */
+        post: operations["start_key_points_documents__document_id__key_points_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -444,7 +505,11 @@ export interface paths {
         delete: operations["delete_document_documents__document_id__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Update Document
+         * @description Update an owned document's privacy setting.
+         */
+        patch: operations["update_document_documents__document_id__patch"];
         trace?: never;
     };
     "/lab/preprocess": {
@@ -887,7 +952,7 @@ export interface paths {
         put?: never;
         /**
          * Create Quiz
-         * @description Generate a bounded quiz from only the authenticated user's ready documents.
+         * @description Generate a topic-based MCQ quiz using a hosted language model.
          */
         post: operations["create_quiz_quizzes_post"];
         delete?: never;
@@ -1290,6 +1355,23 @@ export interface paths {
          * @description Create page-scoped document flashcards, optionally adding wrong answers.
          */
         post: operations["generate_flashcards_study_documents__document_id__flashcards_generate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/study/syllabi/{syllabus_id}/topics/{topic_id}/flashcards/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Generate Syllabus Topic Flashcards */
+        post: operations["generate_syllabus_topic_flashcards_study_syllabi__syllabus_id__topics__topic_id__flashcards_generate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1787,6 +1869,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/syllabi/active": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Active Syllabus */
+        get: operations["get_active_syllabus_syllabi_active_get"];
+        /** Set Active Syllabus */
+        put: operations["set_active_syllabus_syllabi_active_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/syllabi/{syllabus_id}": {
         parameters: {
             query?: never;
@@ -1804,6 +1904,23 @@ export interface paths {
         head?: never;
         /** Rename */
         patch: operations["rename_syllabi__syllabus_id__patch"];
+        trace?: never;
+    };
+    "/syllabi/{syllabus_id}/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Note Documents */
+        put: operations["set_note_documents_syllabi__syllabus_id__notes_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/syllabi/{syllabus_id}/topics": {
@@ -1869,6 +1986,23 @@ export interface paths {
         get: operations["get_coverage_syllabi__syllabus_id__coverage_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/syllabi/{syllabus_id}/topics/{topic_id}/important-questions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Topic Important Questions */
+        post: operations["topic_important_questions_syllabi__syllabus_id__topics__topic_id__important_questions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2130,10 +2264,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/health/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Readiness
+         * @description Report database, local model warm-up, and AI provider availability.
+         */
+        get: operations["readiness_health_ready_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AISettingsUpdate */
+        AISettingsUpdate: {
+            /** Local Models Only */
+            local_models_only: boolean;
+        };
+        /** ActiveSyllabusRequest */
+        ActiveSyllabusRequest: {
+            /** Syllabus Id */
+            syllabus_id?: number | null;
+        };
         /** AnswerEntry */
         AnswerEntry: {
             /** Question Id */
@@ -2150,6 +2314,8 @@ export interface components {
              * @default
              */
             answer: string;
+            /** Answer Index */
+            answer_index?: number | null;
         };
         /** AnswerSet */
         AnswerSet: {
@@ -2162,6 +2328,11 @@ export interface components {
         Body_upload_document_documents_upload_post: {
             /** File */
             file: string;
+            /**
+             * Is Private
+             * @default true
+             */
+            is_private: boolean;
         };
         /**
          * ClassifyRequest
@@ -2231,6 +2402,11 @@ export interface components {
             tables: (string | null)[][][];
             /** Ocr Status */
             ocr_status: string;
+        };
+        /** DocumentPrivacyUpdate */
+        DocumentPrivacyUpdate: {
+            /** Is Private */
+            is_private: boolean;
         };
         /** DocumentResponse */
         DocumentResponse: {
@@ -2387,6 +2563,11 @@ export interface components {
              */
             language: "English" | "Hindi" | "Punjabi";
         };
+        /** NotesBindingRequest */
+        NotesBindingRequest: {
+            /** Document Ids */
+            document_ids: number[];
+        };
         /**
          * PageRangeRequest
          * @description A document page interval for NER and summarization.
@@ -2427,7 +2608,13 @@ export interface components {
             language: "English" | "Hindi" | "Punjabi";
             /** Doc Ids */
             doc_ids?: number[] | null;
-            use_web_search?: boolean;
+            /** Topic Id */
+            topic_id?: number | null;
+            /**
+             * Use Web Search
+             * @default false
+             */
+            use_web_search: boolean;
         };
         /**
          * PreprocessRequest
@@ -2457,6 +2644,14 @@ export interface components {
             /** Show On Leaderboards */
             show_on_leaderboards?: boolean | null;
         };
+        /** QuestionBatchRequest */
+        QuestionBatchRequest: {
+            /**
+             * Suggest Likely
+             * @default false
+             */
+            suggest_likely: boolean;
+        };
         /**
          * QuestionGenerationRequest
          * @description A source chunk or bounded text and an optional answer span.
@@ -2478,7 +2673,7 @@ export interface components {
          * QuizEngine
          * @enum {string}
          */
-        QuizEngine: "auto" | "offline" | "ai";
+        QuizEngine: "ai";
         /**
          * RechunkRequest
          * @description Optional chunk size and sentence-overlap settings.
@@ -2644,7 +2839,11 @@ export interface components {
              * @default false
              */
             run_async: boolean;
-            use_web_search?: boolean;
+            /**
+             * Use Web Search
+             * @default false
+             */
+            use_web_search: boolean;
         };
         /** SuspendRequest */
         SuspendRequest: {
@@ -2659,7 +2858,13 @@ export interface components {
             text?: string | null;
             /** Document Id */
             document_id?: number | null;
-            use_web_search?: boolean;
+            /** Note Document Ids */
+            note_document_ids?: number[];
+            /**
+             * Use Web Search
+             * @default false
+             */
+            use_web_search: boolean;
         };
         /** SyllabusRename */
         SyllabusRename: {
@@ -2755,6 +2960,11 @@ export interface components {
             public_handle: string;
             /** Show On Leaderboards */
             show_on_leaderboards: boolean;
+            /**
+             * Local Models Only
+             * @default false
+             */
+            local_models_only: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -2832,6 +3042,11 @@ export interface components {
              * @default Study quiz
              */
             title: string;
+            /**
+             * Subject
+             * @default General
+             */
+            subject: string;
             /** Document Ids */
             document_ids?: number[];
             /** Syllabus Id */
@@ -2855,10 +3070,14 @@ export interface components {
              * @default 10
              */
             count: number;
-            /** @default auto */
+            /** @default ai */
             engine: components["schemas"]["QuizEngine"];
             difficulty?: components["schemas"]["Difficulty"] | null;
-            use_web_search?: boolean;
+            /**
+             * Use Web Search
+             * @default false
+             */
+            use_web_search: boolean;
         };
     };
     responses: never;
@@ -2945,6 +3164,41 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_ai_settings_auth_ai_settings_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AISettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
                     };
                 };
             };
@@ -3056,6 +3310,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    system_ai_status_system_ai_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };
@@ -3236,6 +3512,82 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_key_points_documents__document_id__key_points_get: {
+        parameters: {
+            query?: {
+                job_id?: string | null;
+                engine?: string;
+                length?: string;
+                scope?: string;
+                unit?: string | null;
+                pages?: string | null;
+            };
+            header?: never;
+            path: {
+                document_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_key_points_documents__document_id__key_points_post: {
+        parameters: {
+            query?: {
+                engine?: string;
+                length?: string;
+                scope?: string;
+                unit?: string | null;
+                pages?: string | null;
+                regenerate?: boolean;
+            };
+            header?: never;
+            path: {
+                document_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -3589,6 +3941,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_document_documents__document_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentPrivacyUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -4427,7 +4814,7 @@ export interface operations {
         };
         responses: {
             /** @description Successful Response */
-            201: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5203,6 +5590,42 @@ export interface operations {
             header?: never;
             path: {
                 document_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_syllabus_topic_flashcards_study_syllabi__syllabus_id__topics__topic_id__flashcards_generate_post: {
+        parameters: {
+            query?: {
+                count?: number;
+            };
+            header?: never;
+            path: {
+                syllabus_id: number;
+                topic_id: number;
             };
             cookie?: never;
         };
@@ -6211,6 +6634,63 @@ export interface operations {
             };
         };
     };
+    get_active_syllabus_syllabi_active_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    set_active_syllabus_syllabi_active_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActiveSyllabusRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_syllabi__syllabus_id__get: {
         parameters: {
             query?: never;
@@ -6285,6 +6765,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SyllabusRename"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_note_documents_syllabi__syllabus_id__notes_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                syllabus_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotesBindingRequest"];
             };
         };
         responses: {
@@ -6458,6 +6975,44 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    topic_important_questions_syllabi__syllabus_id__topics__topic_id__important_questions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                syllabus_id: number;
+                topic_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuestionBatchRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -6926,6 +7481,28 @@ export interface operations {
         };
     };
     health_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    readiness_health_ready_get: {
         parameters: {
             query?: never;
             header?: never;

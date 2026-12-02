@@ -4,11 +4,9 @@ import json
 from collections.abc import Iterator
 from typing import Any
 
-from app.models import Document, DocumentPage, Question, User
+from app.models import Document, DocumentPage, User
 from app.nlp.preprocessing import normalize_text
-from app.routers import quizzes
 from app.services.chunking import rebuild_document_chunks
-from app.services.quiz.schemas import QuizQuestion
 from tests.conftest import access_token_for
 
 
@@ -71,63 +69,11 @@ def test_original_numbers_survive_chunks_and_generated_study_items(
     assert "<num>" not in " ".join(_strings(summary.json())).lower()
     assert "42" in summary.json()["content"]
 
-    source_chunk = chunks[0]
-    question = QuizQuestion(
-        question="What does the <num> transformer model use?",
-        type="short_answer",
-        correct_answer="42 <num> dimensions",
-        evidence=(
-            "Transformer models use 42 dimensions for each embedding representation."
-        ),
-        explanation="The model uses <num> dimensions for each embedding.",
-        source_chunk_id=source_chunk.id,
-        page=1,
-        difficulty="medium",
-        engine="offline",
-    )
-
-    class FakeOfflineEngine:
-        qa_model = staticmethod(lambda *_args: "42 dimensions")
-        last_rejections: dict[str, int] = {}
-
-        def generate(self, *_args, **_kwargs):
-            return [question]
-
-    monkeypatch.setattr(quizzes, "ClassicEngine", FakeOfflineEngine)
     monkeypatch.setattr(
-        quizzes, "validate_generated", lambda *_args, **_kwargs: (True, None)
+        "app.services.study.flashcards.is_short_noun_phrase", lambda _value: True
     )
-    quiz_response = client.post(
-        "/quizzes",
-        headers=headers,
-        json={
-            "title": "Number fidelity",
-            "document_ids": [document.id],
-            "question_types": ["short_answer"],
-            "count": 1,
-            "engine": "offline",
-        },
-    )
-    assert quiz_response.status_code == 201, quiz_response.text
-    quiz = client.get(f"/quizzes/{quiz_response.json()['id']}", headers=headers)
-    assert quiz.status_code == 200
-    assert "<num>" not in " ".join(_strings(quiz.json())).lower()
-    db_session.expire_all()
-    stored_question = (
-        db_session.query(Question).filter_by(quiz_id=quiz_response.json()["id"]).one()
-    )
-    assert (
-        "<num>"
-        not in " ".join(
-            _strings(
-                {
-                    "prompt": stored_question.prompt,
-                    "answer": stored_question.answer,
-                    "explanation": stored_question.explanation,
-                    "options": stored_question.options,
-                }
-            )
-        ).lower()
+    monkeypatch.setattr(
+        "app.services.study.flashcards.has_symbols_or_clutter", lambda _value: False
     )
 
     class FakeProvider:
@@ -150,12 +96,6 @@ def test_original_numbers_survive_chunks_and_generated_study_items(
     monkeypatch.setattr(
         "app.services.feature_ai.feature_provider",
         lambda *_args, **_kwargs: FakeProvider(),
-    )
-    monkeypatch.setattr(
-        "app.services.study.flashcards.is_short_noun_phrase", lambda _value: True
-    )
-    monkeypatch.setattr(
-        "app.services.study.flashcards.has_symbols_or_clutter", lambda _value: False
     )
     cards = client.post(
         f"/study/documents/{document.id}/flashcards/generate",

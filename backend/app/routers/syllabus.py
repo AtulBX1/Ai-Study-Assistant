@@ -1,9 +1,10 @@
 """Owner-private syllabus CRUD, mapping, and coverage endpoints."""
 
 import logging
+from types import SimpleNamespace
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -16,14 +17,17 @@ from app.models import (
     ChunkTopic,
     Document,
     DocumentPage,
+    ParsedSyllabus,
     Question,
     Quiz,
     QuizAttempt,
     Syllabus,
     SyllabusTopic,
+    SyllabusUnit,
     User,
 )
 from app.services.embeddings import EmbeddingService, get_embedding_service
+from app.services.rag.providers import ProviderError
 from app.services.syllabus import (
     coverage,
     descendant_topic_ids,
@@ -32,6 +36,15 @@ from app.services.syllabus import (
     remap_syllabus_background,
     save_tree,
     syllabus_note_document_ids,
+)
+from app.services.syllabus.ai_parser import (
+    ScannedSyllabusError,
+    SyllabusPdfError,
+    SyllabusResponseError,
+    extract_pdf_text,
+    get_syllabus_provider,
+    parse_syllabus_text,
+    provider_failure_reason,
 )
 from app.services.syllabus.questions import important_questions
 from app.services.web_search import web_study_items
@@ -103,6 +116,12 @@ class NotesBindingRequest(BaseModel):
     document_ids: list[int] = Field(max_length=50)
 
 
+class SyllabusUnitEdit(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    topics: list[str] | None = Field(default=None, max_length=100)
+    delete: bool = False
+
+
 def owned(db: Session, syllabus_id: int, owner_id: int) -> Syllabus:
     item = db.scalar(
         select(Syllabus).where(
@@ -155,10 +174,104 @@ def preview(request: PreviewRequest, user: AuthenticatedUser) -> dict:
 
 
 @router.post("")
-def create(
-    request: SyllabusCreate,
+async def create(
+    request: Request,
     db: DatabaseSession,
     user: AuthenticatedUser,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    if "multipart/form-data" in request.headers.get("content-type", ""):
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise HTTPException(422, "Upload a syllabus PDF.")
+        is_private = str(form.get("is_private", "false")).casefold() in {
+            "true",
+            "1",
+            "yes",
+            "on",
+        }
+        return await create_parsed_syllabus(
+            upload, is_private=is_private, db=db, user=user
+        )
+
+    try:
+        legacy_request = SyllabusCreate.model_validate(await request.json())
+    except (ValueError, TypeError) as error:
+        raise HTTPException(422, f"Invalid syllabus request: {error}") from error
+    return create_legacy_syllabus(legacy_request, db, user, background_tasks)
+
+
+async def create_parsed_syllabus(
+    upload: Any,
+    *,
+    is_private: bool,
+    db: Session,
+    user: User,
+) -> dict:
+    if is_private:
+        raise HTTPException(403, "Make this syllabus non-private to parse it with AI.")
+    if user.local_models_only:
+        raise HTTPException(
+            403, "AI syllabus parsing is unavailable in local-only mode."
+        )
+
+    filename = (
+        (upload.filename or "syllabus.pdf").replace("\\", "/").rsplit("/", 1)[-1][:255]
+    )
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(415, "Upload a PDF syllabus.")
+    settings = get_settings()
+    content = await upload.read(settings.max_pdf_size_bytes + 1)
+    if len(content) > settings.max_pdf_size_bytes:
+        raise HTTPException(
+            413,
+            f"PDF exceeds the {settings.max_pdf_size_bytes}-byte size limit.",
+        )
+    try:
+        text = extract_pdf_text(content, max_pages=settings.max_pdf_pages)
+    except ScannedSyllabusError as error:
+        raise HTTPException(422, str(error)) from error
+    except SyllabusPdfError as error:
+        raise HTTPException(422, str(error)) from error
+
+    if not settings.allow_external_llm:
+        raise HTTPException(503, "External LLM use is disabled.")
+    provider = get_syllabus_provider(settings)
+    try:
+        parsed, generator = parse_syllabus_text(text, provider)
+    except SyllabusResponseError as error:
+        raise HTTPException(422, str(error)) from error
+    except ProviderError as error:
+        reason = provider_failure_reason(provider, error)
+        logger.warning("Syllabus AI providers failed: %s", reason)
+        raise HTTPException(503, f"Syllabus AI providers failed: {reason}") from error
+
+    syllabus = ParsedSyllabus(
+        user_id=user.id,
+        course_title=parsed["course_title"][:255],
+        filename=filename,
+        generator=generator,
+    )
+    syllabus.units = [
+        SyllabusUnit(
+            position=position,
+            number=unit["number"][:32],
+            title=unit["title"][:255],
+            topics=unit["topics"],
+        )
+        for position, unit in enumerate(parsed["units"])
+    ]
+    db.add(syllabus)
+    db.commit()
+    db.refresh(syllabus)
+    return parsed_syllabus_response(syllabus)
+
+
+def create_legacy_syllabus(
+    request: SyllabusCreate,
+    db: Session,
+    user: User,
     background_tasks: BackgroundTasks,
 ) -> dict:
     if (request.text is None) == (request.document_id is None):
@@ -261,17 +374,62 @@ def create(
     }
 
 
+def parsed_syllabus_id(raw_id: str) -> int | None:
+    if not raw_id.startswith("ai-"):
+        return None
+    numeric_id = raw_id.removeprefix("ai-")
+    return int(numeric_id) if numeric_id.isdecimal() else None
+
+
+def parsed_syllabus_response(
+    item: ParsedSyllabus, *, include_topics: bool = True
+) -> dict:
+    result = {
+        "id": f"ai-{item.id}",
+        "course_title": item.course_title,
+        "filename": item.filename,
+        "generator": item.generator,
+        "created_at": item.created_at,
+    }
+    if include_topics:
+        result["units"] = [
+            {
+                "id": unit.id,
+                "position": unit.position,
+                "number": unit.number,
+                "title": unit.title,
+                "topics": unit.topics,
+            }
+            for unit in item.units
+        ]
+    return result
+
+
+def owned_parsed_syllabus(
+    db: Session, syllabus_id: str, user_id: int
+) -> ParsedSyllabus | None:
+    parsed_id = parsed_syllabus_id(syllabus_id)
+    if parsed_id is None:
+        return None
+    return db.scalar(
+        select(ParsedSyllabus).where(
+            ParsedSyllabus.id == parsed_id,
+            ParsedSyllabus.user_id == user_id,
+        )
+    )
+
+
 @router.get("")
 def list_syllabi(db: DatabaseSession, user: AuthenticatedUser) -> list[dict]:
-    return [
-        {
-            "id": item.id,
-            "title": item.title,
-            "active": item.id == user.active_syllabus_id,
-        }
-        for item in db.scalars(
-            select(Syllabus).where(Syllabus.owner_id == user.id).order_by(Syllabus.id)
+    parsed_items = list(
+        db.scalars(
+            select(ParsedSyllabus)
+            .where(ParsedSyllabus.user_id == user.id)
+            .order_by(ParsedSyllabus.created_at.desc(), ParsedSyllabus.id.desc())
         )
+    )
+    return [
+        parsed_syllabus_response(item, include_topics=False) for item in parsed_items
     ]
 
 
@@ -301,8 +459,17 @@ def set_active_syllabus(
 
 
 @router.get("/{syllabus_id}")
-def get(syllabus_id: int, db: DatabaseSession, user: AuthenticatedUser) -> dict:
-    item = owned(db, syllabus_id, user.id)
+def get(syllabus_id: str, db: DatabaseSession, user: AuthenticatedUser) -> dict:
+    parsed_item = owned_parsed_syllabus(db, syllabus_id, user.id)
+    if parsed_item is not None:
+        return parsed_syllabus_response(parsed_item)
+    if syllabus_id.startswith("ai-"):
+        raise HTTPException(404, "Syllabus not found.")
+    try:
+        legacy_id = int(syllabus_id)
+    except ValueError as error:
+        raise HTTPException(404, "Syllabus not found.") from error
+    item = owned(db, legacy_id, user.id)
     return {
         "id": item.id,
         "title": item.title,
@@ -315,6 +482,208 @@ def get(syllabus_id: int, db: DatabaseSession, user: AuthenticatedUser) -> dict:
             "web": (item.web_sources or {}).get("web", []),
         },
         "web_items": web_study_items((item.web_sources or {}).get("web", [])),
+    }
+
+
+@router.patch("/{syllabus_id}/units/{unit_id}")
+def edit_parsed_unit(
+    syllabus_id: str,
+    unit_id: int,
+    request: SyllabusUnitEdit,
+    db: DatabaseSession,
+    user: AuthenticatedUser,
+) -> dict:
+    syllabus = owned_parsed_syllabus(db, syllabus_id, user.id)
+    if syllabus is None:
+        raise HTTPException(404, "Syllabus not found.")
+    unit = db.scalar(
+        select(SyllabusUnit).where(
+            SyllabusUnit.id == unit_id,
+            SyllabusUnit.syllabus_id == syllabus.id,
+        )
+    )
+    if unit is None:
+        raise HTTPException(404, "Syllabus unit not found.")
+    changes = request.model_dump(exclude_unset=True)
+    if request.delete:
+        if "title" in changes or "topics" in changes:
+            raise HTTPException(422, "Delete a unit separately from editing it.")
+        db.delete(unit)
+        db.commit()
+        return {"deleted": True, "unit_id": unit_id}
+    if "title" not in changes and "topics" not in changes:
+        raise HTTPException(422, "Provide a unit title or topics to update.")
+    if "title" in changes:
+        if request.title is None:
+            raise HTTPException(422, "Unit title cannot be empty.")
+        unit.title = request.title.strip()
+    if "topics" in changes:
+        if request.topics is None:
+            raise HTTPException(422, "Topics must be a list.")
+        if any(not topic.strip() for topic in request.topics):
+            raise HTTPException(422, "Topics cannot be blank.")
+        unit.topics = [topic.strip() for topic in request.topics]
+    db.commit()
+    return {
+        "id": unit.id,
+        "number": unit.number,
+        "title": unit.title,
+        "topics": unit.topics,
+    }
+
+
+@router.post("/{syllabus_id}/units/{unit_id}/quiz", status_code=200)
+def create_unit_quiz(
+    syllabus_id: str,
+    unit_id: int,
+    db: DatabaseSession,
+    user: AuthenticatedUser,
+    count: Annotated[int, Query(ge=1, le=50)] = 10,
+) -> dict:
+    syllabus = owned_parsed_syllabus(db, syllabus_id, user.id)
+    if syllabus is None:
+        raise HTTPException(404, "Syllabus not found.")
+    unit = db.scalar(
+        select(SyllabusUnit).where(
+            SyllabusUnit.id == unit_id,
+            SyllabusUnit.syllabus_id == syllabus.id,
+        )
+    )
+    if unit is None:
+        raise HTTPException(404, "Syllabus unit not found.")
+    if user.local_models_only:
+        raise HTTPException(
+            503,
+            detail={
+                "message": "Hosted quiz generation is unavailable in local-only mode.",
+                "requested": count,
+                "produced": 0,
+            },
+        )
+    from app.routers import quizzes as quiz_router
+    from app.services.quiz.generation import LLMEngine, shuffle_multiple_choice_options
+
+    try:
+        provider = quiz_router._provider()
+    except ProviderError as error:
+        raise HTTPException(
+            503,
+            detail={
+                "message": str(error),
+                "requested": count,
+                "produced": 0,
+            },
+        ) from error
+
+    generation_context = "\n".join(unit.topics) or unit.title
+    source = SimpleNamespace(
+        id=unit.id,
+        page=1,
+        text=generation_context,
+        section=unit.title,
+    )
+    engine = LLMEngine(provider)
+    questions, errors, rejections = quiz_router._generate_mcq_batch(
+        engine,
+        [source],
+        count=count,
+        topic=unit.title,
+        subject=syllabus.course_title,
+        difficulty=None,
+    )
+    shuffled = []
+    for question in questions[:count]:
+        try:
+            shuffle_multiple_choice_options(question)
+        except ValueError:
+            rejections["invalid_options"] += 1
+            continue
+        shuffled.append(question)
+    if not shuffled:
+        reason = (
+            provider_failure_reason(provider, errors[-1])
+            if errors
+            else "; ".join(
+                f"{name}: {amount}" for name, amount in rejections.most_common(5)
+            )
+            or "Hosted provider returned no valid questions."
+        )
+        raise HTTPException(
+            503,
+            detail={
+                "message": f"AI quiz generation failed: {reason}",
+                "requested": count,
+                "produced": 0,
+            },
+        )
+
+    provider_name = shuffled[0].provider or getattr(provider, "last_provider", "")
+    provider_instance = next(
+        (
+            item
+            for item in getattr(provider, "providers", [])
+            if getattr(item, "name", None) == provider_name
+        ),
+        provider,
+    )
+    model_name = (
+        getattr(provider_instance, "model_name", None)
+        or getattr(provider, "last_model", None)
+        or ""
+    )
+    if provider_name not in {"groq", "gemini"} or not model_name:
+        raise HTTPException(
+            503, f"Unsupported hosted quiz provider: {provider_name or 'unknown'}."
+        )
+    generator = f"{provider_name}:{str(model_name).removeprefix('openai/')}"
+    report = {
+        "accepted": len(shuffled),
+        "requested": count,
+        "produced": len(shuffled),
+        "requested_engine": "ai",
+        "engines_used": ["ai"],
+        "fallback_reason": None,
+        "generator": generator,
+    }
+    quiz = Quiz(
+        owner_id=user.id,
+        title=f"Unit {unit.number}: {unit.title}"[:255],
+        source_document_id=None,
+        engine="ai",
+        generator=generator,
+        generation_report=report,
+    )
+    db.add(quiz)
+    db.flush()
+    for item in shuffled:
+        db.add(
+            Question(
+                quiz_id=quiz.id,
+                type="multiple_choice",
+                difficulty=item.difficulty.value,
+                prompt=item.question,
+                options={
+                    "choices": item.options,
+                    "correct_index": item.correct_index,
+                    "provider": item.provider or provider_name,
+                    "source_type": "syllabus",
+                },
+                answer=item.correct_answer,
+                explanation=item.explanation,
+                source_chunk_id=None,
+                engine="ai",
+                topic=unit.title,
+                page=1,
+            )
+        )
+    db.commit()
+    return {
+        "id": quiz.id,
+        "title": quiz.title,
+        "generator": quiz.generator,
+        "requested": count,
+        "produced": len(shuffled),
+        "questions": len(shuffled),
     }
 
 
@@ -468,8 +837,19 @@ def delete_topic(
 
 
 @router.delete("/{syllabus_id}", status_code=204)
-def delete_syllabus(syllabus_id: int, db: DatabaseSession, user: AuthenticatedUser):
-    item = owned(db, syllabus_id, user.id)
+def delete_syllabus(syllabus_id: str, db: DatabaseSession, user: AuthenticatedUser):
+    parsed_item = owned_parsed_syllabus(db, syllabus_id, user.id)
+    if parsed_item is not None:
+        db.delete(parsed_item)
+        db.commit()
+        return
+    if syllabus_id.startswith("ai-"):
+        raise HTTPException(404, "Syllabus not found.")
+    try:
+        legacy_id = int(syllabus_id)
+    except ValueError as error:
+        raise HTTPException(404, "Syllabus not found.") from error
+    item = owned(db, legacy_id, user.id)
     db.delete(item)
     if user.active_syllabus_id == item.id:
         user.active_syllabus_id = None

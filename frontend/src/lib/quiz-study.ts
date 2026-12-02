@@ -23,6 +23,7 @@ export type QuizRecord = {
   id: number;
   title: string;
   engine: string;
+  generator?: string | null;
   report: JsonRecord;
   questions: QuizQuestion[];
 };
@@ -31,11 +32,14 @@ export type QuizSummary = {
   id: number;
   title: string;
   engine: string;
+  generator?: string | null;
   report: JsonRecord;
 };
 
 export type QuizGenerationResult = QuizSummary & {
   questionCount: number;
+  requestedCount: number;
+  producedCount: number;
 };
 
 export type QuizAnswerResult = {
@@ -96,15 +100,22 @@ function questionFrom(value: unknown): QuizQuestion {
 
 function summaryFrom(value: unknown): QuizSummary {
   if (!isRecord(value)) throw new Error("The quiz response was invalid.");
+  const report = isRecord(value.report)
+    ? value.report
+    : isRecord(value.generation_report)
+      ? value.generation_report
+      : {};
   return {
     id: requiredNumber(value.id, "quiz id"),
     title: typeof value.title === "string" ? value.title : "Untitled quiz",
     engine: typeof value.engine === "string" ? value.engine : "unknown",
-    report: isRecord(value.report)
-      ? value.report
-      : isRecord(value.generation_report)
-        ? value.generation_report
-        : {},
+    generator:
+      typeof value.generator === "string"
+        ? value.generator
+        : typeof report.generator === "string"
+          ? report.generator
+          : null,
+    report,
   };
 }
 
@@ -152,9 +163,12 @@ export async function createQuiz(
   const data: unknown = unwrapApiResult(result);
   const summary = summaryFrom(data);
   if (!isRecord(data)) throw new Error("The quiz generation response was invalid.");
+  const questionCount = requiredNumber(data.questions, "generated question count");
   return {
     ...summary,
-    questionCount: requiredNumber(data.questions, "generated question count"),
+    questionCount,
+    requestedCount: requiredNumber(data.requested, "requested question count"),
+    producedCount: requiredNumber(data.produced, "produced question count"),
   };
 }
 
@@ -291,7 +305,6 @@ export function reportSummary(
   report: JsonRecord,
   requestedCount?: number,
   actualCount?: number,
-  engineCounts?: Record<string, number>,
 ): string | null {
   const accepted = typeof report.accepted === "number" ? report.accepted : null;
   const rejected = isRecord(report.rejected) ? report.rejected : null;
@@ -311,16 +324,15 @@ export function reportSummary(
   if (providerError) {
     const detail = providerError.replace(/[.?!\s]+$/g, "");
     const count = actualCount ?? accepted ?? 0;
-    const generated =
-      requestedCount === undefined
-        ? ` Generated ${count} question${count === 1 ? "" : "s"}.`
-        : ` Generated ${count} of ${requestedCount} questions.`;
-    return `Quiz provider: ${detail}. Offline fallback used.${generated}`;
+    const generated = requestedCount === undefined
+      ? ` Generated ${count} question${count === 1 ? "" : "s"}.`
+      : ` Generated ${count} of ${requestedCount} questions.`;
+    return `Hosted quiz provider: ${detail}.${generated}`;
   }
   if (accepted === null) return fallbackReason;
   if (fallbackReason) {
     const reason =
-      fallbackReason === "rate_limited"
+      fallbackReason === "rate_limited" || fallbackReason === "ai_rate_limited"
         ? "the AI provider was rate limited"
         : fallbackReason.replaceAll("_", " ");
     const count = actualCount ?? accepted;
@@ -328,16 +340,11 @@ export function reportSummary(
       requestedCount !== undefined
         ? `Generated ${count} of ${requestedCount} questions`
         : `Generated ${count} question${count === 1 ? "" : "s"}`;
-    const engines = engineCounts
-      ? Object.entries(engineCounts)
-          .map(([engine, amount]) => `${engineLabel(engine)} ${amount}`)
-          .join(", ")
-      : null;
     const validation =
       rejectedCount > 0
         ? ` ${rejectedCount} candidate${rejectedCount === 1 ? "" : "s"} did not pass validation.`
         : "";
-    return `${partial}: ${reason}.${validation}${engines ? ` Question engines: ${engines}.` : " The backend used its reported fallback."}`;
+    return `${partial}: ${reason}.${validation}`;
   }
   if (rejectedCount > 0) {
     const count = actualCount ?? accepted;
@@ -347,12 +354,14 @@ export function reportSummary(
         : `Generated ${count} question${count === 1 ? "" : "s"}`;
     return `${partial}; ${rejectedCount} candidate${rejectedCount === 1 ? "" : "s"} did not pass validation.`;
   }
-  if (requested === "llm") return `AI provider: ${accepted} question${accepted === 1 ? "" : "s"}.`;
+  if (requested === "ai") return `Hosted AI provider: ${accepted} question${accepted === 1 ? "" : "s"}.`;
   return null;
 }
 
 export function engineLabel(engine: string, provider?: string | null): string {
   if (engine === "classic") return "Offline (classic)";
-  if (engine === "llm") return provider ? `AI provider: ${provider}` : "AI provider";
+  if (engine === "ai" || engine === "llm") {
+    return provider ? `AI provider: ${provider}` : "Hosted AI provider";
+  }
   return engine;
 }

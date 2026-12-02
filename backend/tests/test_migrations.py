@@ -38,18 +38,15 @@ def test_full_migration_chain_creates_model_schema(tmp_path: Path, monkeypatch) 
             actual_indexes = {
                 index["name"] for index in inspector.get_indexes(table_name)
             }
-            actual_indexes.update(
-                name
-                for (name,) in engine.connect()
-                .execute(
+            with engine.connect() as connection:
+                rows = connection.execute(
                     text(
                         "SELECT name FROM sqlite_master WHERE type = 'index' "
                         "AND tbl_name = :table_name"
                     ),
                     {"table_name": table_name},
-                )
-                .all()
-            )
+                ).all()
+                actual_indexes.update(name for (name,) in rows)
             assert index_names <= actual_indexes
     finally:
         engine.dispose()
@@ -137,7 +134,7 @@ def test_schema_drift_migration_skips_existing_local_models_only(
         columns = {column["name"] for column in inspect(engine).get_columns("users")}
         assert "local_models_only" in columns
         assert (
-            "18_active_syllabus_topics"
+            "20_ai_syllabus_units"
             == engine.connect()
             .execute(text("SELECT version_num FROM alembic_version"))
             .scalar_one()

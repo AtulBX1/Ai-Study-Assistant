@@ -38,14 +38,6 @@ import {
 
 type JsonRecord = Record<string, unknown>;
 
-const questionTypes = [
-  ["multiple_choice", "Multiple choice"],
-  ["true_false", "True / false"],
-  ["fill_in_the_blank", "Fill in the blank"],
-  ["short_answer", "Short answer"],
-] as const;
-type QuizQuestionType = (typeof questionTypes)[number][0];
-
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -313,13 +305,9 @@ export function QuizBuilderPage({
   const [pageStart, setPageStart] = useState("1");
   const [pageEnd, setPageEnd] = useState("");
   const [topic, setTopic] = useState("");
-  const [selectedTypes, setSelectedTypes] = useState<QuizQuestionType[]>(
-    questionTypes.map(([value]) => value),
-  );
+  const [subject, setSubject] = useState("");
   const [questionCount, setQuestionCount] = useState(String(prefillQuestionCount ?? 10));
   const [difficulty, setDifficulty] = useState<"mixed" | "easy" | "medium" | "hard">("mixed");
-  const [engine, setEngine] = useState<"auto" | "classic" | "llm">("auto");
-  const [useWebSearch, setUseWebSearch] = useState(false);
   const [status, setStatus] = useState<"idle" | "generating" | "complete">("idle");
   const [generated, setGenerated] = useState<{
     id: number;
@@ -327,6 +315,7 @@ export function QuizBuilderPage({
     requested: number;
     report: JsonRecord;
     engine: string;
+    generator: string | null;
     engineCounts: Record<string, number>;
     engineDetailsError: string | null;
   } | null>(null);
@@ -371,33 +360,28 @@ export function QuizBuilderPage({
   }, [prefillTitle]);
 
   const selectedDocument = documents.find((item) => String(item.id) === documentId);
-  const aiUnavailable = selectedDocument?.is_private !== false;
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
-    if (selectedTypes.length === 0) {
-      setStatus("idle");
-      setError("Select at least one question type.");
-      return;
-    }
     setGenerated(null);
     setStatus("generating");
     const requested = Number(questionCount);
     try {
       const result = await createQuiz({
         title: title.trim() || "Study quiz",
+        subject: subject.trim() || selectedDocument?.title || "General",
         document_ids: [Number(documentId)],
         ...(scope === "pages"
           ? { page_start: Number(pageStart), ...(pageEnd ? { page_end: Number(pageEnd) } : {}) }
           : {}),
-        ...(scope === "topic" && topic.trim() ? { topics: [topic.trim()] } : {}),
+        ...(topic.trim() ? { topics: [topic.trim()] } : {}),
         ...(scope === "syllabus" ? { syllabus_id: syllabusId, topic_ids: syllabusTopicId ? [syllabusTopicId] : [] } : {}),
         count: requested,
-        question_types: selectedTypes,
-        engine: engine === "llm" ? "ai" : engine === "classic" ? "offline" : "auto",
+        question_types: ["multiple_choice"],
+        engine: "ai",
         difficulty: difficulty === "mixed" ? null : difficulty,
-        use_web_search: useWebSearch,
+        use_web_search: false,
       });
       let engineCounts: Record<string, number> = {};
       let engineDetailsError: string | null = null;
@@ -412,10 +396,11 @@ export function QuizBuilderPage({
       }
       setGenerated({
         id: result.id,
-        actual: result.questionCount,
-        requested,
+        actual: result.producedCount,
+        requested: result.requestedCount,
         report: result.report,
         engine: result.engine,
+        generator: result.generator ?? null,
         engineCounts,
         engineDetailsError,
       });
@@ -427,7 +412,7 @@ export function QuizBuilderPage({
   }
 
   const summary = generated
-    ? reportSummary(generated.report, generated.requested, generated.actual, generated.engineCounts)
+    ? reportSummary(generated.report, generated.requested, generated.actual)
     : null;
 
   return (
@@ -438,6 +423,10 @@ export function QuizBuilderPage({
         <label className="block space-y-2 text-sm font-medium">
           Quiz title
           <input className="w-full rounded-md border border-border bg-background px-3 py-2" value={title} onChange={(event) => setTitle(event.target.value)} />
+        </label>
+        <label className="block space-y-2 text-sm font-medium">
+          Subject
+          <input className="w-full rounded-md border border-border bg-background px-3 py-2" value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="For example, Natural Language Processing" />
         </label>
         <label className="block space-y-2 text-sm font-medium">
           Document
@@ -467,11 +456,7 @@ export function QuizBuilderPage({
             ))}
           </div>
         </fieldset>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" aria-label="Use web search" checked={useWebSearch} disabled={selectedDocument?.is_private !== false} onChange={(event) => setUseWebSearch(event.target.checked)} />
-          Use web search for supplementary study items
-        </label>
-        {selectedDocument?.is_private ? <p className="text-xs text-muted-foreground">Web search is unavailable for private documents.</p> : null}
+        {selectedDocument?.is_private ? <p className="text-sm text-destructive" role="status">Make this document non-private to generate a quiz.</p> : null}
         {scope === "pages" ? (
           <div className="grid grid-cols-2 gap-3">
             <label className="space-y-2 text-sm">Page from
@@ -482,24 +467,13 @@ export function QuizBuilderPage({
             </label>
           </div>
         ) : null}
-        {scope === "topic" ? (
-          <label className="block space-y-2 text-sm">Chapter or topic
+        {scope !== "syllabus" ? (
+          <label className="block space-y-2 text-sm">Topic or heading
             <input className="w-full rounded-md border border-border bg-background px-3 py-2" value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="For example, Unit II — Word2Vec" />
           </label>
         ) : null}
         {scope === "syllabus" ? <div className="grid gap-3 sm:grid-cols-2"><label className="space-y-2 text-sm">Syllabus<select aria-label="Syllabus" className="w-full rounded border bg-background p-2" value={syllabusId || ""} onChange={(e) => { setSyllabusId(Number(e.target.value)); setSyllabusTopicId(0); }}><option value="">Choose syllabus</option>{syllabi.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label><label className="space-y-2 text-sm">Topic<select aria-label="Syllabus topic" className="w-full rounded border bg-background p-2" value={syllabusTopicId || ""} onChange={(e) => setSyllabusTopicId(Number(e.target.value))}><option value="">All syllabus topics</option>{syllabusTopics.map((item) => <option key={item.id ?? item.title} value={item.id}>{item.title}</option>)}</select></label></div> : null}
-        <fieldset className="space-y-2">
-          <legend className="text-sm font-medium">Question types</legend>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {questionTypes.map(([value, label]) => (
-              <label key={value} className="flex items-center gap-2 text-sm">
-                <input type="checkbox" aria-label={label} checked={selectedTypes.includes(value)} onChange={(event) => setSelectedTypes((current) => event.target.checked ? [...current, value] : current.filter((item) => item !== value))} />
-                {label}
-              </label>
-            ))}
-          </div>
-          <p className="text-xs text-muted-foreground">Choose one or more types. The requested count is distributed across them.</p>
-        </fieldset>
+        <p className="text-sm text-muted-foreground">Questions are generated by a hosted AI provider as multiple choice, with four options each.</p>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="space-y-2 text-sm">Question count
             <input type="number" min="1" max="50" value={questionCount} onChange={(event) => setQuestionCount(event.target.value)} className="w-full rounded-md border border-border bg-background px-3 py-2" />
@@ -513,34 +487,6 @@ export function QuizBuilderPage({
             </select>
           </label>
         </div>
-        <fieldset className="space-y-2">
-          <legend className="text-sm font-medium">Generation engine</legend>
-          <div className="grid gap-2">
-            <label className="flex items-center gap-2 text-sm"><input type="radio" name="engine" checked={engine === "auto"} onChange={() => setEngine("auto")} />Auto (default)</label>
-            <label className="flex items-center gap-2 text-sm"><input type="radio" name="engine" checked={engine === "classic"} onChange={() => setEngine("classic")} />Offline (classic, never leaves this computer)</label>
-            <label className={`flex items-center gap-2 text-sm ${aiUnavailable ? "text-muted-foreground" : ""}`}>
-              <input
-                type="radio"
-                name="engine"
-                checked={engine === "llm"}
-                disabled={aiUnavailable}
-                onChange={() => setEngine("llm")}
-                aria-label="AI provider"
-              />
-              AI provider
-              {aiUnavailable ? <span>(disabled)</span> : null}
-            </label>
-          </div>
-          <p className="text-xs text-muted-foreground">AI provider sends this document&apos;s text to an online service.</p>
-          {aiUnavailable ? (
-            <p className="text-xs text-muted-foreground" role="status">
-              {selectedDocument?.is_private
-                ? "AI provider is disabled because this document is private."
-                : "AI provider is disabled because the API does not expose this document's privacy setting; it stays local until privacy can be verified."}
-            </p>
-          ) : null}
-          <p className="text-xs text-muted-foreground">Auto tries AI first for non-private documents, then uses offline generation to fill any gaps.</p>
-        </fieldset>
         {error ? (
           <div className="space-y-2">
             <ErrorMessage message={error} />
@@ -560,6 +506,7 @@ export function QuizBuilderPage({
             <CardContent className="space-y-3 p-5">
               <h2 className="font-semibold">Generation complete</h2>
               <EngineBadge engine={generated.engine} />
+              {generated.generator ? <p className="text-sm">Generated by T5 · <code>{generated.generator}</code></p> : null}
               {Object.keys(generated.engineCounts).length > 0 ? <p className="text-sm">Engine counts: {Object.entries(generated.engineCounts).map(([name, count]) => `${engineLabel(name)} ${count}`).join(" · ")}</p> : null}
               {summary ? <p className="text-sm">{summary}</p> : null}
               {Array.isArray(generated.report.web_items) && generated.report.web_items.map((raw, index) => { const item = isRecord(raw) ? raw : {}; return <blockquote key={index} className="rounded border-l-2 border-primary pl-3 text-sm"><strong>Based on web (not in your notes)</strong><p>{String(item.text ?? "")}</p>{typeof item.url === "string" ? <a className="underline" href={item.url} target="_blank" rel="noreferrer">Source</a> : null}</blockquote>; })}
@@ -664,7 +611,7 @@ export function QuizDetailPage({ quizId }: { quizId: number }) {
       {error ? <ErrorState title="Could not load quiz" description={error} /> : null}
       {quiz ? (
         <>
-          <PageHeader title={quiz.title} description={`${quiz.questions.length} questions`} action={<EngineBadge engine={quiz.engine} />} />
+          <PageHeader title={quiz.title} description={`${quiz.questions.length} questions${quiz.generator ? ` · Generated by T5 · ${quiz.generator}` : ""}`} action={<EngineBadge engine={quiz.engine} />} />
           {reportSummary(quiz.report) ? <p className="mb-4 text-sm" role="status">{reportSummary(quiz.report)}</p> : null}
           <Card><CardContent className="space-y-4 p-5">
             <p>Correct answers are hidden during the attempt and shown only after submission.</p>
@@ -787,7 +734,7 @@ export function QuizAttemptPage({ quizId }: { quizId: number }) {
       {error && !quiz ? <ErrorState title="Could not start quiz" description={error} /> : null}
       {quiz && question ? (
         <>
-          <PageHeader title={quiz.title} description={`Question ${current + 1} of ${quiz.questions.length}`} action={<EngineBadge engine={quiz.engine} />} />
+          <PageHeader title={quiz.title} description={`Question ${current + 1} of ${quiz.questions.length}${quiz.generator ? ` · Generated by T5 · ${quiz.generator}` : ""}`} action={<EngineBadge engine={quiz.engine} />} />
           <div className="mb-5">
             <div className="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Quiz progress" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
               <div className="h-full bg-primary transition-all" style={{ width: `${progress}%` }} />

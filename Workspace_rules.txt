@@ -5,3 +5,4 @@ TOKEN BUDGET: search/grep first and read only needed line ranges, never whole la
 HONESTY: results must always report what actually ran (local model vs external provider); never label external-provider output as a locally trained model.
 One Alembic head; upgrade head works on an empty DB. Never commit __pycache__, .pyc, .pytest-tmp, node_modules, .next.
 Any SQLAlchemy model change requires a corresponding Alembic migration in the same commit.
+

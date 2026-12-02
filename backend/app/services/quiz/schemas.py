@@ -1,9 +1,7 @@
 """Validated quiz payloads shared by generation and API layers."""
 
 import re
-import unicodedata
 from enum import StrEnum
-from typing import Any
 
 from pydantic import (
     AliasChoices,
@@ -12,6 +10,13 @@ from pydantic import (
     Field,
     field_validator,
     model_validator,
+)
+
+FORBIDDEN_QUESTION_REFERENCE = re.compile(
+    r"\b(?:according\s+to\s+(?:the\s+)?(?:text|document|passage|page|author)"
+    r"|the\s+document\s+states|as\s+mentioned\s+above"
+    r"|in\s+the\s+given\s+sentence)\b",
+    re.IGNORECASE,
 )
 
 
@@ -29,8 +34,6 @@ class Difficulty(StrEnum):
 
 
 class QuizEngine(StrEnum):
-    AUTO = "auto"
-    OFFLINE = "offline"
     AI = "ai"
 
 
@@ -42,6 +45,7 @@ class QuizQuestion(BaseModel):
     question: str = Field(min_length=12, max_length=1000)
     type: QuestionType
     options: list[str] | None = None
+    correct_index: int | None = Field(default=None, ge=0, le=3)
     correct_answer: str = Field(min_length=1, max_length=1000)
     evidence: str = Field(min_length=1, max_length=2000)
     explanation: str = Field(min_length=1, max_length=2000)
@@ -53,29 +57,23 @@ class QuizQuestion(BaseModel):
     provider: str | None = Field(default=None, max_length=64)
     source_page_url: str | None = None
 
+    @field_validator("question")
+    @classmethod
+    def reject_document_references(cls, value: str) -> str:
+        if FORBIDDEN_QUESTION_REFERENCE.search(value):
+            raise ValueError("Question refers to unseen document context.")
+        return value
+
     @model_validator(mode="after")
     def validate_options(self) -> "QuizQuestion":
-        if self.options:
-            for option in self.options:
-                if not option.strip():
-                    raise ValueError("Options must not be empty.")
-                filtered = re.sub(
-                    r"(?<!\w)(?:C\+\+|C#|F#)(?!\w)",
-                    "",
-                    option,
-                    flags=re.IGNORECASE,
-                )
-                if any(
-                    unicodedata.category(character).startswith("S")
-                    or character
-                    in {"•", "●", "▪", "◦", "◆", "◇", "■", "□", "\u200d", "\ufe0f"}
-                    for character in filtered
-                ):
-                    raise ValueError("Options must not contain symbols or emoji.")
         if self.type == QuestionType.MULTIPLE_CHOICE:
-            if self.options is None or len(self.options) < 4:
-                raise ValueError("Multiple choice requires at least four options.")
-            normalized = [option.strip().casefold() for option in self.options]
+            if self.options is None or len(self.options) != 4:
+                raise ValueError("Multiple choice requires exactly four options.")
+            if any(not option.strip() for option in self.options):
+                raise ValueError("Options must not be empty.")
+            normalized = [
+                " ".join(option.split()).casefold() for option in self.options
+            ]
             if len(set(normalized)) != len(normalized):
                 raise ValueError("Options must be unique.")
             if (
@@ -86,6 +84,12 @@ class QuizQuestion(BaseModel):
                 != 1
             ):
                 raise ValueError("Exactly one option must match the correct answer.")
+            if self.correct_index is not None and (
+                len(self.options) != 4
+                or self.options[self.correct_index].casefold()
+                != self.correct_answer.casefold()
+            ):
+                raise ValueError("correct_index must identify the correct option.")
         elif self.options is not None and self.type != QuestionType.TRUE_FALSE:
             raise ValueError("Only multiple choice and true/false accept options.")
         if self.type == QuestionType.TRUE_FALSE and self.options != ["True", "False"]:
@@ -97,6 +101,7 @@ class GenerationRequest(BaseModel):
     """Bounded quiz-generation request."""
 
     title: str = Field(default="Study quiz", min_length=1, max_length=255)
+    subject: str = Field(default="General", min_length=1, max_length=255)
     document_ids: list[int] = Field(default_factory=list, max_length=10)
     syllabus_id: int | None = Field(default=None, gt=0)
     topic_ids: list[int] = Field(default_factory=list, max_length=50)
@@ -111,14 +116,9 @@ class GenerationRequest(BaseModel):
     topics: list[str] = Field(default_factory=list, max_length=30)
     chunk_ids: list[int] = Field(default_factory=list, max_length=100)
     question_types: list[QuestionType] = Field(
-        default_factory=lambda: [
-            QuestionType.MULTIPLE_CHOICE,
-            QuestionType.TRUE_FALSE,
-            QuestionType.FILL_BLANK,
-            QuestionType.SHORT_ANSWER,
-        ],
+        default_factory=lambda: [QuestionType.MULTIPLE_CHOICE],
         min_length=1,
-        max_length=4,
+        max_length=1,
     )
     count: int = Field(
         default=10,
@@ -126,18 +126,9 @@ class GenerationRequest(BaseModel):
         le=50,
         validation_alias=AliasChoices("count", "question_count"),
     )
-    engine: QuizEngine = QuizEngine.AUTO
+    engine: QuizEngine = QuizEngine.AI
     difficulty: Difficulty | None = None
     use_web_search: bool = False
-
-    @field_validator("engine", mode="before")
-    @classmethod
-    def normalize_legacy_engine(cls, value: Any) -> Any:
-        return (
-            {"classic": "offline", "llm": "ai"}.get(value, value)
-            if isinstance(value, str)
-            else value
-        )
 
     @model_validator(mode="after")
     def valid_range(self) -> "GenerationRequest":
@@ -145,8 +136,10 @@ class GenerationRequest(BaseModel):
             raise ValueError("Provide document_ids or syllabus_id.")
         if self.topic_ids and self.syllabus_id is None:
             raise ValueError("topic_ids require syllabus_id.")
-        if len(set(self.question_types)) != len(self.question_types):
-            raise ValueError("question_types must not contain duplicates.")
+        if self.question_types != [QuestionType.MULTIPLE_CHOICE]:
+            raise ValueError("Hosted quizzes support multiple-choice questions only.")
+        if self.use_web_search:
+            raise ValueError("Quiz generation does not use web search.")
         if self.page_start and self.page_end and self.page_end < self.page_start:
             raise ValueError("page_end must be at least page_start.")
         if self.chapter and (self.page_start or self.page_end):

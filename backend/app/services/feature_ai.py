@@ -40,6 +40,15 @@ def feature_provider(
     cfg = settings or get_settings()
     with _lock:
         feature_resources(feature)
+        if feature == "quiz":
+            if local_only or not cfg.allow_external_llm:
+                from app.services.rag.providers import ProviderUnavailableError
+
+                raise ProviderUnavailableError(
+                    "Hosted quiz generation is required but external LLM use "
+                    "is disabled."
+                )
+            return _quiz_provider(cfg)
         if local_only or not cfg.allow_external_llm:
             return _local_provider(cfg)
         if feature in _clients:
@@ -56,7 +65,12 @@ def feature_provider(
             )
             base = getattr(cfg, prefix + "base_url")
             if name == "gemini":
-                providers.append(GeminiProvider(api_key=key, model_name=model))
+                providers.append(
+                    GeminiProvider(
+                        api_key=key,
+                        model_name=model,
+                    )
+                )
             elif name in {"groq", "openai_compat"}:
                 providers.append(
                     GroqProvider(api_key=key, model_name=model, base_url=base)
@@ -103,6 +117,41 @@ def feature_provider(
         return client
 
 
+def _quiz_provider(cfg: Settings) -> ProviderChain:
+    """Create a hosted-only Groq-first quiz chain with Gemini as its fallback."""
+    providers: list[Any] = [
+        GroqProvider(
+            api_key=cfg.feature_quiz_groq_api_key or cfg.groq_api_key,
+            model_name=cfg.feature_quiz_groq_model,
+            base_url=cfg.feature_quiz_base_url or cfg.groq_base_url,
+            timeout_seconds=30.0,
+        )
+    ]
+    gemini_key = cfg.feature_quiz_api_key or cfg.gemini_api_key
+    if gemini_key:
+        providers.append(
+            GeminiProvider(
+                api_key=gemini_key,
+                model_name=cfg.feature_quiz_model or cfg.llm_model,
+                timeout_seconds=30.0,
+            )
+        )
+    for provider in providers:
+        if getattr(provider, "is_external", False):
+            provider.rpm_limit = cfg.feature_quiz_rpm or getattr(
+                provider, "rpm_limit", None
+            )
+            provider.tpm_limit = cfg.feature_quiz_tpm or getattr(
+                provider, "tpm_limit", None
+            )
+    return ProviderChain(
+        providers,
+        context_budget=cfg.llm_context_token_budget,
+        rate_limit_retries=1,
+        rate_limit_retry_delay_seconds=0.25,
+    )
+
+
 def _local_provider(cfg: Settings) -> Any:
     for candidate in cfg.llm_provider_chain.split(","):
         if candidate.strip().lower() == "ollama":
@@ -116,7 +165,9 @@ def ai_status(settings: Settings | None = None) -> dict[str, Any]:
     cfg = settings or get_settings()
     result = {}
     for feature in FEATURES:
-        name = getattr(cfg, f"feature_{feature}_provider")
+        name = (
+            "groq" if feature == "quiz" else getattr(cfg, f"feature_{feature}_provider")
+        )
         if name is None:
             names = [
                 part.strip().lower()
@@ -126,18 +177,36 @@ def ai_status(settings: Settings | None = None) -> dict[str, Any]:
             name = names[0] if names else "local"
         default_models = {
             "gemini": cfg.llm_model,
-            "groq": cfg.groq_model or "llama-3.3-70b-versatile",
-            "openai_compat": cfg.groq_model or "llama-3.3-70b-versatile",
+            "groq": (
+                cfg.feature_quiz_groq_model
+                if feature == "quiz"
+                else cfg.groq_model or "llama-3.3-70b-versatile"
+            ),
+            "openai_compat": (
+                cfg.feature_quiz_groq_model
+                if feature == "quiz"
+                else cfg.groq_model or "llama-3.3-70b-versatile"
+            ),
             "ollama": cfg.ollama_model,
         }
-        model = getattr(cfg, f"feature_{feature}_model") or default_models.get(
-            name, "extractive"
+        model = (
+            cfg.feature_quiz_groq_model
+            if feature == "quiz"
+            else getattr(cfg, f"feature_{feature}_model")
+            or default_models.get(name, "extractive")
         )
         configured = name in {"ollama", "extractive", "local"} or bool(
             getattr(cfg, f"feature_{feature}_api_key")
             if getattr(cfg, f"feature_{feature}_provider")
             else (cfg.gemini_api_key if name == "gemini" else cfg.groq_api_key)
         )
+        if feature == "quiz":
+            configured = bool(
+                cfg.feature_quiz_groq_api_key
+                or cfg.groq_api_key
+                or cfg.feature_quiz_api_key
+                or cfg.gemini_api_key
+            )
         instance = _clients.get(feature)
         active_provider = next(
             (item for item in getattr(instance, "providers", []) if item.name == name),

@@ -79,10 +79,12 @@ class Settings(BaseSettings):
     feature_chat_base_url: str | None = None
     feature_chat_rpm: int | None = Field(default=None, ge=1)
     feature_chat_tpm: int | None = Field(default=None, ge=1)
-    feature_quiz_provider: Literal["groq", "gemini", "openai_compat"] | None = None
+    feature_quiz_provider: Literal["groq", "gemini", "openai_compat"] | None = "groq"
     feature_quiz_api_key: str | None = None
     feature_quiz_model: str | None = None
     feature_quiz_base_url: str | None = None
+    feature_quiz_groq_api_key: str | None = None
+    feature_quiz_groq_model: str = "openai/gpt-oss-120b"
     feature_quiz_rpm: int | None = Field(default=None, ge=1)
     feature_quiz_tpm: int | None = Field(default=None, ge=1)
     feature_flashcards_provider: Literal["groq", "gemini", "openai_compat"] | None = (

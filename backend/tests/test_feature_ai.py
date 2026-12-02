@@ -10,7 +10,11 @@ from app.services.feature_ai import (
     ai_status,
     feature_provider,
 )
-from app.services.rag.providers import ExtractiveProvider, ProviderChain
+from app.services.rag.providers import (
+    ExtractiveProvider,
+    ProviderChain,
+    ProviderUnavailableError,
+)
 
 
 def setup_function() -> None:
@@ -32,7 +36,7 @@ def test_feature_clients_and_state_are_isolated() -> None:
     assert _limiters["chat"] is not _limiters["quiz"]
 
 
-def test_feature_provider_precedes_global_local_fallback() -> None:
+def test_quiz_provider_ignores_global_local_fallbacks() -> None:
     settings = Settings(
         feature_quiz_provider="groq",
         feature_quiz_api_key="fake",
@@ -40,11 +44,32 @@ def test_feature_provider_precedes_global_local_fallback() -> None:
     )
     provider = feature_provider("quiz", settings=settings)
     assert isinstance(provider, ProviderChain)
+    assert [item.name for item in provider.providers] == ["groq", "gemini"]
+
+
+def test_quiz_is_groq_first_with_request_scoped_gemini_fallback() -> None:
+    settings = Settings(
+        feature_quiz_provider="groq",
+        feature_quiz_api_key="gemini-test-key",
+        feature_quiz_model="gemini-test-model",
+        feature_quiz_groq_api_key="quiz-groq-test-key",
+        llm_provider_chain="extractive",
+    )
+
+    provider = feature_provider("quiz", settings=settings)
+    second_request_provider = feature_provider("quiz", settings=settings)
+
     assert [item.name for item in provider.providers] == [
         "groq",
-        "ollama",
-        "extractive",
+        "gemini",
     ]
+    assert provider.providers[0].api_key == "quiz-groq-test-key"
+    assert provider.providers[0].model_name == "openai/gpt-oss-120b"
+    assert provider.providers[1].model_name == "gemini-test-model"
+    assert provider.providers[0].timeout_seconds == 30.0
+    assert provider.providers[1].timeout_seconds == 30.0
+    assert provider is not second_request_provider
+    assert "quiz-groq-test-key" not in str(ai_status(settings))
 
 
 def test_local_only_returns_local_provider_and_status_never_contains_keys() -> None:
@@ -57,6 +82,17 @@ def test_local_only_returns_local_provider_and_status_never_contains_keys() -> N
     assert isinstance(provider, ExtractiveProvider)
     assert not provider.is_external
     assert "secret-test-key" not in str(ai_status(settings))
+
+
+def test_quiz_local_only_mode_has_no_local_fallback() -> None:
+    settings = Settings(llm_provider_chain="ollama,extractive")
+
+    try:
+        feature_provider("quiz", local_only=True, settings=settings)
+    except ProviderUnavailableError as error:
+        assert "Hosted quiz generation is required" in str(error)
+    else:
+        raise AssertionError("Local-only mode must not create a quiz fallback.")
 
 
 def test_feature_limits_and_cooldowns_do_not_cross_features() -> None:

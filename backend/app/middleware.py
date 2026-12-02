@@ -44,7 +44,7 @@ class RequestIdMiddleware:
             try:
                 await self.app(scope, receive, send_with_request_id)
             except Exception:
-                logger.exception("Unhandled request error")
+                logger.exception("Unhandled request error request_id=%s", request_id)
                 response = JSONResponse(
                     status_code=500,
                     content={

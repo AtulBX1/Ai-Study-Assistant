@@ -45,12 +45,22 @@ def _retry_after_seconds(value: str | None) -> float | None:
 class ProviderError(Exception):
     """Base error raised during LLM generation or communication."""
 
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
 
 class RateLimitError(ProviderError):
     """Raised on 429 Too Many Requests."""
 
-    def __init__(self, message: str, retry_after_seconds: float | None = None) -> None:
-        super().__init__(message)
+    def __init__(
+        self,
+        message: str,
+        retry_after_seconds: float | None = None,
+        *,
+        status_code: int = 429,
+    ) -> None:
+        super().__init__(message, status_code=status_code)
         self.retry_after_seconds = retry_after_seconds
 
 
@@ -159,18 +169,22 @@ class GeminiProvider:
                             except ValueError:
                                 retry_seconds = None
                             raise RateLimitError(
-                                "Gemini rate limit (429) encountered.", retry_seconds
+                                "Gemini rate limit (429) encountered.",
+                                retry_seconds,
+                                status_code=429,
                             )
                         if response.status_code >= 500:
                             raise ProviderError(
-                                f"Gemini server error: {response.status_code}"
+                                f"Gemini server error: {response.status_code}",
+                                status_code=response.status_code,
                             )
                         if response.status_code != 200:
                             raw_body = response.read().decode("utf-8", errors="replace")
                             safe_body = redact_secrets(raw_body, [api_key])
                             raise ProviderError(
                                 f"Gemini API returned status "
-                                f"{response.status_code}: {safe_body}"
+                                f"{response.status_code}: {safe_body}",
+                                status_code=response.status_code,
                             )
 
                         for line in response.iter_lines():
@@ -213,12 +227,11 @@ class GeminiProvider:
                 # Scrub any potential leak of the api key in exc message
                 safe_msg = redact_secrets(str(exc), [api_key])
                 if isinstance(exc, RateLimitError):
-                    self.cooldown_until = datetime.now(UTC) + timedelta(
-                        seconds=max(1, exc.retry_after_seconds or 60)
-                    )
+                    self.cooldown_until = datetime.now(UTC) + timedelta(seconds=30)
                     raise RateLimitError(
                         safe_msg,
                         retry_after_seconds=getattr(exc, "retry_after_seconds", None),
+                        status_code=429,
                     ) from None
                 raise ProviderError(safe_msg) from None
 
@@ -340,17 +353,20 @@ class GroqProvider:
                             or self.cooldown_until <= datetime.now(UTC)
                         ):
                             self.cooldown_until = datetime.now(UTC) + timedelta(
-                                seconds=60
+                                seconds=30
                             )
                         retry_seconds = _retry_after_seconds(
                             response.headers.get("retry-after")
                         )
                         raise RateLimitError(
-                            "Groq rate limit (429) encountered.", retry_seconds
+                            "Groq rate limit (429) encountered.",
+                            retry_seconds,
+                            status_code=429,
                         )
                     if response.status_code >= 500:
                         raise ProviderError(
-                            f"Groq server error: {response.status_code}"
+                            f"Groq server error: {response.status_code}",
+                            status_code=response.status_code,
                         )
                     if response.status_code != 200:
                         body_text = response.read().decode("utf-8", errors="replace")
@@ -390,7 +406,8 @@ class GroqProvider:
                             return
                         raise ProviderError(
                             f"Groq API returned status {response.status_code}: "
-                            f"{safe_body}"
+                            f"{safe_body}",
+                            status_code=response.status_code,
                         )
                     for line in response.iter_lines():
                         line = line.removeprefix("data: ").strip()
@@ -514,18 +531,22 @@ class ProviderChain:
         failure_delay_seconds: float = 0,
         max_requests: int | None = None,
         fallback_only_on_cooldown: bool = False,
+        rate_limit_retries: int = 0,
+        rate_limit_retry_delay_seconds: float = 0.25,
     ) -> None:
         self.providers, self.context_budget = providers, context_budget
         self.name, self.is_external = "chain", False
         self.last_token_count, self.last_latency_ms = 0, 0.0
         self.last_provider = ""
         self.last_model = ""
-        self.skipped: list[dict[str, str]] = []
-        self.history: list[dict[str, str]] = []
+        self.skipped: list[dict[str, Any]] = []
+        self.history: list[dict[str, Any]] = []
         self.request_count = 0
         self.failure_delay_seconds = max(0, failure_delay_seconds)
         self.max_requests = max_requests
         self.fallback_only_on_cooldown = fallback_only_on_cooldown
+        self.rate_limit_retries = max(0, rate_limit_retries)
+        self.rate_limit_retry_delay_seconds = max(0, rate_limit_retry_delay_seconds)
         self.rate_limited = False
         self.last_error_type = ""
         self.last_error_message = ""
@@ -679,26 +700,54 @@ class ProviderChain:
                 self.skipped.append({"provider": provider.name, "reason": "cooldown"})
                 continue
             method = getattr(provider, "generate_json", None)
-            provider_request_count = None
             try:
-                if (
-                    self.max_requests is not None
-                    and self.request_count >= self.max_requests
-                ):
-                    self.skipped.append(
-                        {"provider": provider.name, "reason": "request_budget"}
-                    )
-                    break
-                self.request_count += 1
-                provider_request_count = getattr(provider, "request_count", None)
-                if method is None:
-                    result = provider.generate(prompt, system_prompt)
-                else:
-                    result = method(prompt, system_prompt=system_prompt, **kwargs)
-                if provider_request_count is not None:
-                    self.request_count += max(
-                        0, provider.request_count - provider_request_count - 1
-                    )
+                result: str | None = None
+                for retry in range(self.rate_limit_retries + 1):
+                    if (
+                        self.max_requests is not None
+                        and self.request_count >= self.max_requests
+                    ):
+                        self.skipped.append(
+                            {"provider": provider.name, "reason": "request_budget"}
+                        )
+                        break
+                    self.request_count += 1
+                    provider_request_count = getattr(provider, "request_count", None)
+                    try:
+                        if method is None:
+                            result = provider.generate(prompt, system_prompt)
+                        else:
+                            result = method(
+                                prompt, system_prompt=system_prompt, **kwargs
+                            )
+                    except RateLimitError as error:
+                        if provider_request_count is not None:
+                            self.request_count += max(
+                                0,
+                                provider.request_count - provider_request_count - 1,
+                            )
+                        if retry >= self.rate_limit_retries:
+                            raise
+                        backoff = min(
+                            self.rate_limit_retry_delay_seconds * (2**retry), 5.0
+                        )
+                        time.sleep(max(backoff, error.retry_after_seconds or 0))
+                    except (ProviderError, ProviderUnavailableError):
+                        if provider_request_count is not None:
+                            self.request_count += max(
+                                0,
+                                provider.request_count - provider_request_count - 1,
+                            )
+                        raise
+                    else:
+                        if provider_request_count is not None:
+                            self.request_count += max(
+                                0,
+                                provider.request_count - provider_request_count - 1,
+                            )
+                        break
+                if result is None:
+                    continue
                 self.last_provider = provider.name
                 self.last_model = getattr(provider, "model_name", "") or ""
                 self.last_diagnostics = dict(getattr(provider, "last_diagnostics", {}))
@@ -729,6 +778,8 @@ class ProviderChain:
                     "reason": reason,
                     "error_type": type(exc).__name__,
                     "message": safe_message,
+                    "status_code": exc.status_code,
+                    "model": getattr(provider, "model_name", "") or "",
                 }
                 self.skipped.append(record)
                 self.history.append(record)
@@ -741,7 +792,7 @@ class ProviderChain:
                     rate_limit_error = exc
                     rate_limit_message = safe_message
                 delay = self.failure_delay_seconds
-                if is_rate_limited:
+                if is_rate_limited and not self.rate_limit_retries:
                     delay = max(delay, exc.retry_after_seconds or 0)
                 has_later_provider = any(
                     not getattr(later, "is_external", False)
@@ -759,6 +810,7 @@ class ProviderChain:
             raise RateLimitError(
                 rate_limit_message or str(rate_limit_error),
                 retry_after_seconds=rate_limit_error.retry_after_seconds,
+                status_code=rate_limit_error.status_code or 429,
             )
         raise ProviderUnavailableError("All configured providers are unavailable.")
 

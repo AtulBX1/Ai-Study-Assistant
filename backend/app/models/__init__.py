@@ -14,6 +14,7 @@ from app.models.entities import (
     FlashcardReviewLog,
     GlossaryTerm,
     Message,
+    ParsedSyllabus,
     PublicTest,
     PublicTestAttempt,
     PublicTestReport,
@@ -25,6 +26,7 @@ from app.models.entities import (
     StudyPlanItem,
     Syllabus,
     SyllabusTopic,
+    SyllabusUnit,
     TopicStat,
     User,
 )
@@ -43,6 +45,7 @@ __all__ = [
     "FlashcardReviewLog",
     "GlossaryTerm",
     "Message",
+    "ParsedSyllabus",
     "Question",
     "Quiz",
     "QuizAttempt",
@@ -54,6 +57,7 @@ __all__ = [
     "StudyPlanItem",
     "Syllabus",
     "SyllabusTopic",
+    "SyllabusUnit",
     "TopicStat",
     "User",
 ]

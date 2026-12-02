@@ -1,33 +1,99 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ listSyllabi: vi.fn(), listDocuments: vi.fn(), previewSyllabus: vi.fn(), getCoverage: vi.fn(), getSyllabus: vi.fn(), getImportantQuestions: vi.fn(), createSyllabus: vi.fn(), addTopic: vi.fn(), editTopic: vi.fn(), deleteTopic: vi.fn() }));
-vi.mock("@/lib/syllabus", () => mocks);
-vi.mock("@/lib/documents", () => ({ listDocuments: mocks.listDocuments }));
+const mocks = vi.hoisted(() => ({
+  deleteParsedSyllabus: vi.fn(),
+  editSyllabusUnit: vi.fn(),
+  generateUnitQuiz: vi.fn(),
+  getParsedSyllabus: vi.fn(),
+  listParsedSyllabi: vi.fn(),
+  push: vi.fn(),
+  uploadSyllabus: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mocks.push }),
+}));
+vi.mock("@/lib/syllabus-upload", () => mocks);
 import SyllabusPage from "./page";
 
-beforeEach(() => { vi.clearAllMocks(); mocks.listSyllabi.mockResolvedValue([{ id: 1, title: "Networks" }]); mocks.listDocuments.mockResolvedValue([]); mocks.getCoverage.mockResolvedValue({ percent: 50, topics: [{ topic_id: 8, title: "Routing", chunks: 3, pages: [2, 3], documents: [4], status: "covered" }, { topic_id: 9, title: "Security", chunks: 0, pages: [], documents: [], status: "no notes" }] }); mocks.getSyllabus.mockResolvedValue({ id: 1, title: "Networks", tree: [{ id: 8, title: "Routing", order: 0, children: [] }, { id: 9, title: "Security", order: 1, children: [] }] }); mocks.previewSyllabus.mockResolvedValue([{ title: "Routing", order: 0, children: [] }]); });
+const parsed = {
+  id: "ai-1",
+  course_title: "Networks",
+  filename: "networks.pdf",
+  generator: "groq:gpt-oss-120b",
+  created_at: "2026-01-01T00:00:00Z",
+  units: [
+    {
+      id: 8,
+      position: 0,
+      number: "I",
+      title: "Routing",
+      topics: ["Distance-vector routing", "Link-state routing"],
+    },
+  ],
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.listParsedSyllabi.mockResolvedValue([
+    {
+      id: parsed.id,
+      course_title: parsed.course_title,
+      filename: parsed.filename,
+      generator: parsed.generator,
+      created_at: parsed.created_at,
+    },
+  ]);
+  mocks.getParsedSyllabus.mockResolvedValue(parsed);
+  mocks.editSyllabusUnit.mockResolvedValue({});
+  mocks.deleteParsedSyllabus.mockResolvedValue(undefined);
+});
 afterEach(cleanup);
 
-describe("syllabus", () => {
-  it("previews parsed topics and displays coverage with topic actions", async () => {
+describe("syllabus upload and units", () => {
+  it("shows parsed units and the actual provider label", async () => {
     render(<SyllabusPage />);
-    expect(await screen.findByText("Syllabus coverage: 50%")).toBeTruthy();
-    expect(screen.getByText(/No document source attached/)).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Quiz" })[0].closest("a")?.getAttribute("href")).toContain("syllabusId=1&topicId=8");
-    expect(screen.getAllByRole("button", { name: "Flashcards" })[0].closest("a")?.getAttribute("href")).toContain("syllabusId=1&topicId=8");
-    fireEvent.change(screen.getByLabelText("Paste syllabus"), { target: { value: "1. Routing" } });
-    fireEvent.click(screen.getByRole("button", { name: "Preview topics" }));
-    expect(await screen.findByDisplayValue("Routing")).toBeTruthy();
-    expect(mocks.previewSyllabus).toHaveBeenCalledWith("1. Routing");
+    expect(await screen.findByText("Unit I: Routing")).toBeTruthy();
+    expect(screen.getByText("Parsed by AI (Groq gpt-oss-120b)")).toBeTruthy();
+    expect(screen.getByText("Topics (2)")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Generate quiz (10 questions)" }),
+    ).toBeTruthy();
   });
 
-  it("shows a grounded question batch with note evidence", async () => {
-    mocks.getImportantQuestions.mockResolvedValue({ status: "grounded", items: [{ type: "short", question: "What is routing?", model_answer_outline: ["Routing forwards packets."], evidence_quote: "Routing forwards packets between networks.", label: "From your notes (p.2)", page: 2, difficulty: "easy", importance_rank: 1, importance_score: 4 }] });
+  it("sends a selected PDF and privacy choice for parsing", async () => {
+    mocks.uploadSyllabus.mockResolvedValue(parsed);
     render(<SyllabusPage />);
-    fireEvent.click(await screen.findAllByRole("button", { name: "Important questions" }).then((buttons) => buttons[0]));
-    expect(await screen.findByText(/What is routing\?/)).toBeTruthy();
-    expect(screen.getByText(/Routing forwards packets between networks/)).toBeTruthy();
-    expect(mocks.getImportantQuestions).toHaveBeenCalledWith(1, 8);
+    const file = new File(["pdf"], "networks.pdf", {
+      type: "application/pdf",
+    });
+    fireEvent.change(screen.getByLabelText("Syllabus PDF"), {
+      target: { files: [file] },
+    });
+    fireEvent.click(screen.getByLabelText("This syllabus is private"));
+    fireEvent.click(screen.getByRole("button", { name: "Upload and parse" }));
+    await waitFor(() =>
+      expect(mocks.uploadSyllabus).toHaveBeenCalledWith(file, true),
+    );
+    expect(await screen.findByText("Unit I: Routing")).toBeTruthy();
+  });
+
+  it("disables quiz generation while a unit quiz is being created", async () => {
+    let finish!: (value: { id: number; generator: string; produced: number }) => void;
+    mocks.generateUnitQuiz.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(<SyllabusPage />);
+    const button = await screen.findByRole("button", {
+      name: "Generate quiz (10 questions)",
+    });
+    fireEvent.click(button);
+    expect(button.hasAttribute("disabled")).toBe(true);
+    finish({ id: 42, generator: "groq:gpt-oss-120b", produced: 10 });
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/quizzes/42"));
+    expect(mocks.generateUnitQuiz).toHaveBeenCalledWith("ai-1", 8, 10);
   });
 });

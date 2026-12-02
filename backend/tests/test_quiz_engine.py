@@ -1,6 +1,7 @@
 """CI-safe quiz engine tests with injected generators and QA models."""
 
 import json
+import random
 from io import BytesIO
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -21,6 +22,7 @@ from app.services.quiz.generation import (
     extract_json_value,
     is_readable_statement,
     normalize_question_item,
+    shuffle_multiple_choice_options,
 )
 from app.services.quiz.grading import grade_answer, weak_question_ids
 from app.services.quiz.schemas import QuizQuestion
@@ -68,6 +70,83 @@ def test_schema_rejects_nonunique_and_wrong_options():
             options=["A", "B", "C", "D"],
             correct_answer="Python Software Foundation",
         )
+
+
+def test_shuffled_correct_indices_vary_across_forty_mcqs():
+    state = random.getstate()
+    random.seed(472)
+    try:
+        questions = [_question() for _ in range(40)]
+        indices = [shuffle_multiple_choice_options(question) for question in questions]
+    finally:
+        random.setstate(state)
+
+    assert set(indices) == {0, 1, 2, 3}
+    assert all(
+        question.options[index] == question.correct_answer
+        for question, index in zip(questions, indices, strict=True)
+    )
+
+
+def test_batch_mcq_rejects_forbidden_phrases_options_and_duplicates():
+    source = SimpleNamespace(
+        id=72,
+        page=3,
+        text=("Transformers use self-attention to relate tokens across a sequence."),
+    )
+
+    def item(question, *, options=None):
+        return {
+            "question": question,
+            "options": options or ["Attention", "Recurrent", "Convolution", "Pooling"],
+            "correct_index": 0,
+            "source_chunk_id": source.id,
+            "explanation": "Attention weights connect information across tokens.",
+            "difficulty": "medium",
+            "topic": "Self-attention",
+        }
+
+    class FakeProvider:
+        name = "groq"
+        last_provider = "groq"
+
+        def generate_json(self, *_args, **_kwargs):
+            return json.dumps(
+                {
+                    "questions": [
+                        item(
+                            "Which model uses attention?",
+                            options=[
+                                "Attention",
+                                "Attention",
+                                "Convolution",
+                                "Pooling",
+                            ],
+                        ),
+                        item("According to the passage, how are tokens related?"),
+                        item("How do transformer encoders relate tokens?"),
+                        item("How do transformer encoders relate tokens?"),
+                    ]
+                }
+            )
+
+    engine = LLMEngine(
+        FakeProvider(),
+        min_delay_seconds=0,
+        backoff_cap_seconds=0,
+        output_token_cap=4000,
+    )
+
+    questions = engine.generate_multiple_choice([source], count=10)
+
+    assert len(questions) == 1
+    assert questions[0].question == "How do transformer encoders relate tokens?"
+    assert engine.last_rejections == {
+        "invalid_options": 1,
+        "forbidden_phrase": 1,
+        "duplicate": 1,
+    }
+    assert questions[0].topic == "Self-attention"
 
 
 def test_round_trip_answer_source_and_duplicate_rejection():

@@ -1,10 +1,6 @@
-DEFINITION OF DONE (every step):
- (1) implement only what the prompt lists;
-  (2) tests use fakes only: no .env, real keys, network, weights, GPU or real PDFs, and anything slow is marked slow;
-   (3) run `.\scripts\check.ps1` from the repo root (ruff check, ruff format --check, black --check, pytest) and paste its last 5 lines; if it does not print CHECK PASSED, fix and rerun until it does; never interrupt it, never use -x, never skip or delete tests;
-    (4) one Alembic head, and `upgrade head` works on an empty database;
-     (5) no __pycache__, .pyc or .pytest-tmp files committed;
-      (6) stop and report; do not start the next step.
+PROJECT: StudyMate, FastAPI + Next.js self-study app; roles student/admin; no Docker; Windows PowerShell; RTX 3050 4GB; C: nearly full, caches on D: (run scripts/env_d_cache.ps1).
+NEVER read .env/.env.local/secrets. Tests: fakes only (no network, keys, GPU, weights, real PDFs); slow tests @pytest.mark.slow.
+DONE = `.\scripts\check.ps1` prints CHECK PASSED. Never use -x, interrupt, skip or delete tests. Commit locally, do not push, then stop.
+TOKEN BUDGET: search/grep first and read only the needed line ranges, never whole large files; don't print logs, diffs or file contents back; no polling loops; no long plans; final reply max 8 lines (what changed, check result, decisions needed).
+Write docs/learn notes only when asked. One Alembic head; upgrade head works on an empty DB. Never commit __pycache__, .pyc, .pytest-tmp, node_modules, .next.
 
-FRONTEND RULES: Next.js (App Router) + TypeScript strict + Tailwind + shadcn/ui. Never read or print .env or .env.local. Frontend tests use mocked network only (no real backend, keys or model calls). Definition of done for frontend work: `.\scripts\check.ps1` must also run npm lint, type-check, unit tests and a production build in /frontend, and print CHECK PASSED. Caches and browser downloads go to D: (npm cache and PLAYWRIGHT_BROWSERS_PATH are set); never commit node_modules, .next or test-results.
-PRODUCT: a self-study app for individual students. Roles are student and admin only. There are no teachers or classes. Public tests show anonymous handles, never email or names.

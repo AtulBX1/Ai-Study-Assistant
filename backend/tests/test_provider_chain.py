@@ -34,6 +34,49 @@ def test_chain_falls_back_after_server_error():
     assert chain.skipped[0]["reason"] == "provider_error"
 
 
+def test_chain_retries_rate_limited_provider_once_before_success():
+    class RateLimitOnce(FakeProvider):
+        def __init__(self):
+            super().__init__(name="groq")
+            self.calls = 0
+
+        def generate_json(self, *_args, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise RateLimitError("429")
+            return '{"questions": []}'
+
+    provider = RateLimitOnce()
+    chain = ProviderChain(
+        [provider], rate_limit_retries=1, rate_limit_retry_delay_seconds=0
+    )
+
+    assert chain.generate_json("make JSON") == '{"questions": []}'
+    assert provider.calls == 2
+    assert chain.last_provider == "groq"
+
+
+def test_chain_uses_secondary_after_rate_limit_retry_is_exhausted():
+    class AlwaysRateLimited(FakeProvider):
+        def __init__(self):
+            super().__init__(name="groq")
+            self.calls = 0
+
+        def generate_json(self, *_args, **_kwargs):
+            self.calls += 1
+            raise RateLimitError("429")
+
+    primary = AlwaysRateLimited()
+    backup = FakeProvider(name="gemini", response_text='{"questions": []}')
+    chain = ProviderChain(
+        [primary, backup], rate_limit_retries=1, rate_limit_retry_delay_seconds=0
+    )
+
+    assert chain.generate_json("make JSON") == '{"questions": []}'
+    assert primary.calls == 2
+    assert chain.last_provider == "gemini"
+
+
 def test_chain_skips_provider_during_cooldown():
     cooled = FakeProvider(name="cooled", response_text="wrong")
     cooled.cooldown_until = datetime.now(UTC) + timedelta(minutes=1)
